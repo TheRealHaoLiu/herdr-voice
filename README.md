@@ -1,0 +1,33 @@
+# herdr-voice
+
+Talk to coding agents that run in herdr-core (`hc`) terminals, and hear what they
+choose to say back: from a phone, a Mac, a web page or a small handheld device, moving between
+them in the middle of a conversation.
+
+**Status: starting over in one place.** herdr-voice began as several separate experiments. This
+repository brings them together under one contract. Right now it holds that contract and nothing
+else; the parts below are moved in one at a time, each against the contract, and this file says
+which are here.
+
+- [`CONTRACT.md`](CONTRACT.md): how every client behaves, and how clients, hosts and agents
+  talk to each other. Read this first.
+
+## Planned layout
+
+| Folder | What | Here yet |
+|---|---|---|
+| `host/` | The commands that run next to the agents, and the standing instruction | no |
+| `programs/` | One description per agent program (Claude Code, Codex, opencode) | no |
+| `speech/` | Shared code for transcription, voice and the rules that need the sound | no |
+| `ios/` | The phone app | no |
+| `mac/` | A Herdr mod and a small native helper | no |
+| `server/` | An optional gateway for a web page and thin clients | no |
+| `clients/` | Thin clients for other devices | no |
+
+The earlier server, with its Mac app and web page, is at
+[herdr-voice-server](https://github.com/TheRealHaoLiu/herdr-voice-server) until its part has
+moved here.
+
+## Licence
+
+Apache-2.0. See [`LICENSE`](LICENSE).
