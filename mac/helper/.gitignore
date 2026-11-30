@@ -1,0 +1,3 @@
+# Build output belongs in ~/Library/Caches (see README.md). An editor's language server may still make .build/index-build here.
+.build/
+.swiftpm/

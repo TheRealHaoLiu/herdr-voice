@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Herdr Voice</string>
+  <key>CFBundleDisplayName</key><string>Herdr Voice</string>
+  <key>CFBundleIdentifier</key><string>local.herdr-voice.helper</string>
+  <key>CFBundleExecutable</key><string>HerdrVoiceHelper</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Herdr Voice records what you say while you hold the talk key, turns it into text on this Mac and sends the text to the agent selected in Herdr. The sound never leaves this Mac.</string>
+</dict>
+</plist>
