@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Replies are spoken with the screen locked: the app keeps its audio session alive while a thread is open. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<!-- The call way (a call of the app's own that goes nowhere) may need this to be placed from the background; see CallWay.swift. -->
+		<string>voip</string>
+	</array>
+	<!-- The open thread is shown on the lock screen and in the Dynamic Island. -->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<!-- The Open button and a tap on the activity open the app on a thread: herdrvoice://thread?id=... -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>herdrvoice</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>herdrvoice</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
