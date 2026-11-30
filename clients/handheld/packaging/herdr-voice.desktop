@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Voice
+Exec=@LAUNCHER@/bin/herdr-voice
+Terminal=false
+Icon=share/images/herdr-voice.png
+Type=Application
