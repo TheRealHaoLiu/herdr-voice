@@ -1,0 +1,8 @@
+# Build output belongs outside the working copy; these keep strays out of commits.
+.build
+.build/
+*.nosync
+.swiftpm/
+node_modules/
+__pycache__/
+.DS_Store

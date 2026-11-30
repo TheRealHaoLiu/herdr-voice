@@ -4,7 +4,8 @@ This file says how every herdr-voice client behaves and how clients, the machine
 and the agents themselves talk to each other. A client that follows it can be swapped for any
 other in the middle of a conversation.
 
-Status: design. Nothing in this repository implements it yet. It was written by taking what
+Status: the host commands are built (`host/`, `programs/`) and a first version of each client is here;
+`README.md` says how far each has been tried. It was written by taking what
 worked in several separate experiments (a Mac app with a server and a web page, an iPhone app
 that connects over SSH, a client for a small handheld Linux device) and choosing one behaviour
 where they differed. Sections marked **Proposed** are not decided.
@@ -47,8 +48,10 @@ the agent says there is something to see. Asking for a spoken answer also change
 talks, to something closer to conversation, and that is wanted.
 
 **Every client that shows a terminal also shows the thread's spoken lines beside it**, both
-sides, so nothing said is hidden from someone sitting at the terminal. Until a client does that,
-the speak command may print the words back so they appear under the command (**Proposed**).
+sides, so nothing said is hidden from someone sitting at the terminal. The speak command can
+also print its words back so they appear under the command. That is a setting, off by default:
+the terminal already shows the command with the words in it, and printing them back makes the
+agent read every spoken line twice.
 
 ## The person's words
 
@@ -97,8 +100,11 @@ The thread lives on the host, next to the agent, so every client reads the same 
   from, an attached file if any, and the words.
 - The person's own words are written to the record too, so every client shows both sides.
 - A record is trimmed to a number of lines and a number of days. Both are settings.
-- What has been heard, which device is pinned, and which agents have had the standing
-  instruction are kept in herdr-core's own shared notes on each host, not in any client.
+- What has been heard and which device is pinned are kept in herdr-core's own shared notes on
+  each host, not in any client.
+- Which agents have had the standing instruction is kept on the host beside the record, because
+  the host command that sends the instruction is the one that has to know (**Proposed**; it was
+  first planned for the shared notes).
 
 ## Which device speaks
 
@@ -135,7 +141,8 @@ phantom "yeah" reads as approval.
   is that phrase, the client stops the agent's current turn and sends no text. Stopping the agent
   and silencing the voice are different controls.
 
-These three are judged on the message as it was heard, before tidying, and the phantom guard
+These three are judged on the message as it was heard, before tidying (a sound that is never
+a word does not stop a phrase from being recognised), and the phantom guard
 needs the sound itself. So they run where the speech is transcribed, in code shared by every
 client that transcribes.
 
@@ -148,6 +155,8 @@ For a recording started with no finger on the screen (a headset button):
 - A long silence ends the recording. Silence is measured in words, not in loudness. What was
   said is then kept in the thread, marked as not sent, with a way to send it: a message sent by
   mistake is worse than one said twice.
+- It starts only with a command no device sends by itself (on a headset, the double press). Play and
+  pause never start one, because headsets and cars send them unasked.
 
 ## The standing instruction
 
@@ -161,7 +170,7 @@ The instruction covers, as rules and never as judgement calls:
 - the phrase for yes, and that a bare yes-like word is asked again;
 - **narration:** for a request of more than a couple of steps, one short spoken line as each
   major step starts. The line is sent together with the first command of that step, not as a
-  step of its own, so narration costs no extra pass (**Proposed**);
+  step of its own, so narration costs no extra pass;
 - **acknowledgement:** a message that arrives in the middle of a task gets a few spoken words
   first, then the task carries on;
 - never to answer with an on-screen form or a multiple-choice tool: ask in plain words.
@@ -185,14 +194,35 @@ been tried.
 
 ## Where the rules run
 
-**Proposed.** Clients are a microphone, a speaker and a screen. The rules that are about text
-run on the host, in two commands that every client calls: `say` for the agent's words (above)
-and a second one for the person's words, which adds the tag and notes, writes the record,
-sends the standing instruction when it is due, and types the message into the agent. A client
-reaches them over its connection to the host. The rules that need the sound (previous
-sections) stay with the code that transcribes.
+Clients are a microphone, a speaker and a screen. The rules that are about text run on the
+host, in two commands that every client calls over its connection to the host: `say` for the
+agent's words (above) and `hear` for the person's words.
 
-Not yet drawn: exactly which rules move to the host and which stay in shared client code.
+```
+hear --terminal <t> [--typed] [--interrupted "<words>"] [--unheard <n>] [--image <path>] "<words>"
+hear --terminal <t> --answer allow|deny [--shown "<request>"]
+hear --terminal <t> --now
+hear --terminal <t> --stop
+```
+
+With words, `hear` tidies them if they were spoken, adds the tag and the notes, writes them to
+the record, adds the standing instruction when it is due, answers Deny first when a permission
+request is waiting, and types the message into the agent. A typed slash command is entered as
+a command instead.
+
+The other three forms are a client's actions on an agent: answering a permission request,
+making the program take a waiting message at once, and stopping the turn. They are on the host
+because the keys differ between programs (**Proposed**). An Allow carries the request the
+person was shown, in full; if the request on screen is a different one by now, nothing is
+pressed, so nobody approves something they have not seen.
+
+A client that reaches the host through a login shell does not put a person's words on the
+command line: `hear --stdin` reads them from standard input, so no client has to quote speech
+for a shell it does not know.
+
+What stays with the code that transcribes, shared by every client that transcribes:
+transcription, the phantom guard, recognising the phrase for yes and the phrase that stops, and
+knowing how far a reply was heard. The pin and the heard marks are written by clients too.
 
 ## Clients
 
@@ -201,6 +231,16 @@ Not yet drawn: exactly which rules move to the host and which stay in shared cli
 | Phone | Connects to each host over SSH, with no server. Speech on the phone. |
 | Mac | As native to Herdr as possible: a Herdr mod shows the thread beside the terminal, Herdr's focus decides which agent hears the person, and a small helper with no rules in it holds the system-wide talk key, the microphone and the voice. The key is system-wide so a person can talk to an agent while looking at another app. |
 | Server | Optional. A gateway for clients that cannot transcribe or connect by themselves: a web page, a handheld device. It follows this contract like any client. |
+
+How the Mac client and the server are built (**Proposed**):
+
+- The Mac helper has no rules of its own. It takes them from the same shared code as the phone app,
+  transcribes with the same model, and speaks with the Mac's own voice. It reaches other hosts
+  through herdr-core, not through a connection of its own.
+- The server reaches hosts through herdr-core too. For its clients, the rules that need the sound
+  run in the server, since that is where their speech is transcribed. The speech itself is done by
+  a worker on the same machine that takes jobs from the server over the loopback address; the Mac
+  helper is meant to be that worker.
 
 A voice client does not copy what the Herdr app already does. It has no terminal view.
 
@@ -212,8 +252,10 @@ phone locked (through a call the app places itself); read replies aloud, one voi
 show what the agent wrote during a turn; Allow and Deny; pictures in both directions; a short
 guided tour.
 
-- **Voice:** the phone's own text-to-speech only, in one good voice for every line, including
-  the short ones. A downloaded voice is loaded when the app opens so the first line does not wait.
+- **Voice:** the phone's own text-to-speech only, in one voice for every line, including the
+  short ones. The person chooses it from the voices the phone offers to apps; with no choice made
+  it is the best one installed. A downloaded voice is loaded when the app opens so the first line
+  does not wait.
 - **Lock screen:** the thread's name, Allow and Deny, and one button that mutes the whole app or
   stops the agent. No talk button there.
 - **Notifications:** a permission request, and an announcement.
@@ -229,8 +271,21 @@ guided tour.
 ## Open
 
 1. The fallback when nothing is pinned ("Which device speaks", 2).
-2. Where the line between host commands and shared client code falls ("Where the rules run").
-3. Whether the speak command prints its words back, and how much of that each program shows.
-4. Whether herdr-core offers a slash command's output, or the permission mode, in a way a
+2. Whether a client's actions on an agent (answer, send now, stop) stay in `hear` or get a
+   command of their own, and where "has had the instruction" is kept ("Where the rules run",
+   "The record").
+3. Whether herdr-core offers a slash command's output, or the permission mode, in a way a
    client can read.
-5. What a Herdr mod can do for sessions on another host, where it cannot watch a folder.
+4. What a Herdr mod can do for sessions on another host, where it cannot watch a folder.
+5. Codex and opencode against the host commands: so far they have only been run with Claude
+   Code.
+6. Tidying in other languages. The sounds that are dropped are English ones, and two of them
+   ("um", "er") are real words in other languages. Either the list follows the language of the
+   transcription or it is a setting.
+7. Keeping the rules the same in every language they are written in. They are in Swift for the
+   phone and the Mac and in TypeScript for the server, checked against the same test cases, and
+   parts of the Swift code are tied to the phone's own connection so other clients repeat them.
+8. The phrase that stops and the phantom guard have no setting on the host, only the phrase for
+   yes has. Two clients can disagree about them.
+9. What an agent wrote during a turn is read when herdr-core reports the turn has ended. An agent
+   that keeps helpers running in the background is not reported as ended, so nothing is read.
