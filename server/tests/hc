@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""A stand-in for herdr-core's `hc`, for the server's tests. It never talks to herdr-core.
+
+  hc connect                      JSON-RPC, one message per line, as the server and the phone app use it
+  hc get|send|keys|interrupt ...  the commands host/hear runs (--json forms)
+  hc __stub <command> ...         the tests set terminals, statuses and notes with these
+
+Everything lives in $HC_FAKE_DIR: state.json (terminals, notes, machines), calls.jsonl (every call, one JSON line each).
+Machines are folders under $HC_FAKE_DIR/hosts/<name>/home ("local" is this machine). machine.exec runs the command with
+that folder as HOME and a PATH of this stub's folder and the system folders only, so `hear` on a "machine" finds this
+stub as its hc. It refuses to run outside the build cache folder.
+"""
+import base64, fcntl, json, os, pwd, subprocess, sys, time
+
+D = os.environ.get("HC_FAKE_DIR", "")
+# the account's own home, not $HOME: the tests give every process a scratch HOME
+CACHE = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "Library/Caches/herdr-voice-monorepo-build/server/")
+if not D or not os.path.realpath(D).startswith(os.path.realpath(CACHE)):
+    sys.stderr.write("hc stub: HC_FAKE_DIR must be under the build cache folder\n"); sys.exit(97)
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATE, LOCK, CALLS = os.path.join(D, "state.json"), os.path.join(D, "state.lock"), os.path.join(D, "calls.jsonl")
+MACHINE = os.environ.get("HC_FAKE_MACHINE", "local")
+
+
+class Locked:
+    def __enter__(self):
+        self.f = open(LOCK, "a"); fcntl.flock(self.f, fcntl.LOCK_EX)
+        try:
+            with open(STATE) as f: self.s = json.load(f)
+        except (OSError, ValueError):
+            self.s = {}
+        self.s.setdefault("terminals", {}); self.s.setdefault("docs", {}); self.s.setdefault("machines", ["local"])
+        self.s.setdefault("connected", [])
+        return self.s
+
+    def __exit__(self, *a):
+        tmp = STATE + ".tmp"
+        with open(tmp, "w") as f: json.dump(self.s, f)
+        os.replace(tmp, STATE)
+        fcntl.flock(self.f, fcntl.LOCK_UN); self.f.close()
+
+
+def log(**kw):
+    kw["machine"] = MACHINE; kw["t"] = time.time()
+    with open(CALLS, "a") as f: f.write(json.dumps(kw) + "\n")
+
+
+def home(m):
+    h = os.path.join(D, "hosts", m, "home"); os.makedirs(h, exist_ok=True); return h
+
+
+def inside(path):
+    return os.path.realpath(path).startswith(os.path.realpath(D) + os.sep)
+
+
+class Err(Exception):
+    def __init__(self, kind, msg): self.kind, self.msg = kind, msg
+
+
+def resolve(s, address, caller=MACHINE):
+    """An address as the caller's core sees it: "t7" is the caller's own, "box/t7" another machine's."""
+    m, _, t = address.rpartition("/")
+    m = m or caller
+    if m != caller and m not in s["connected"]: raise Err("machine_unknown", f"unknown machine {m}")
+    key = f"{m}/{t}"
+    if key not in s["terminals"]: raise Err("not_found", f"no terminal {address}")
+    return key, s["terminals"][key]
+
+
+def view(key, t, caller):
+    m, _, tid = key.partition("/")
+    v = {k: x for k, x in t.items() if k not in ("screen", "after_keys", "after_send", "inbox", "keys", "reply")}
+    v["address"] = tid if m == caller else f"{m}/{tid}"; v["id"] = tid
+    return v
+
+
+# ---- the commands hear runs ------------------------------------------------------------------
+def cli(argv):
+    sub, args = argv[0], argv[1:]
+    log(via="cli", sub=sub, args=args)
+    pos = [a for a in args if not a.startswith("--")]
+    with Locked() as s:
+        try:
+            if sub == "get":
+                key, t = resolve(s, pos[0]); print(json.dumps(view(key, t, MACHINE))); return 0
+            if sub == "send":
+                key, t = resolve(s, pos[0]); t["inbox"] = t.get("inbox", []) + [pos[1]]
+                if t.get("after_send"): t["status"] = t["after_send"]
+                print(json.dumps({"turn": t.get("turn", 0), "status": (t.get("status") or {}).get("state")})); return 0
+            if sub == "keys":
+                key, t = resolve(s, pos[0]); t["keys"] = t.get("keys", []) + [pos[1:]]
+                if "after_keys" in t: t["status"] = t.pop("after_keys")
+                print(json.dumps({"ok": True})); return 0
+            if sub == "interrupt":
+                key, t = resolve(s, pos[0]); st = t.get("status") or {}
+                if st.get("state") == "working": t["status"] = dict(st, state="idle"); t["turn"] = t.get("turn", 0) + 1; print(json.dumps({"outcome": "stopped"}))
+                else: print(json.dumps({"outcome": "noop"}))
+                return 0
+        except Err as e:
+            sys.stderr.write(f"hc: {e.msg}\n"); return 1
+    sys.stderr.write(f"hc stub: no command {sub}\n"); return 2
+
+
+# ---- hc connect --------------------------------------------------------------------------------
+def rpc(method, p):
+    on = p.get("on")
+    with Locked() as s:
+        if on is not None and on != MACHINE and on not in s["connected"]: raise Err("machine_unknown", f"unknown machine {on}")
+        m = on or MACHINE
+        if method == "hello": return {"generation": 1, "version": "stub", "core": {"id": "core-" + MACHINE, "name": MACHINE}, "methods": [], "features": []}
+        if method == "machine.list": return {"machines": [{"name": n, "state": "connected"} for n in s["connected"]]}
+        if method == "terminal.list":
+            return {"terminals": [view(k, t, MACHINE) for k, t in s["terminals"].items()
+                                  if k.partition("/")[0] == MACHINE or k.partition("/")[0] in s["connected"]]}
+        if method == "terminal.get": key, t = resolve(s, p["terminal"]); return view(key, t, MACHINE)
+        if method == "terminal.read": key, t = resolve(s, p["terminal"]); return {"text": t.get("screen", ""), "complete": True, "how": "screen"}
+        if method == "terminal.put":
+            key, t = resolve(s, p["terminal"]); tm, _, tid = key.partition("/")
+            d = os.path.join(home(tm), "puts", tid); os.makedirs(d, exist_ok=True)
+            name = os.path.basename(p["name"]) or "file"; path = os.path.join(d, name); data = base64.b64decode(p["data"])
+            with open(path, "wb") as f: f.write(data)
+            return {"path": path, "bytes": len(data)}
+        if method == "file.read":
+            path = p["path"]
+            if not inside(path): raise Err("denied", "outside the stub folder")
+            if not os.path.isfile(path): raise Err("not_found", "no such file")
+            with open(path, encoding="utf-8", errors="replace") as f: return {"text": f.read()}
+        if method == "file.write":
+            path = p["path"]
+            if not inside(path): raise Err("denied", "outside the stub folder")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".w", "wb") as f: f.write(base64.b64decode(p["data"]))
+            os.replace(path + ".w", path); return {"path": path}
+        if method == "doc.get":
+            d = s["docs"].get(m, {}).get(p["name"]); return {"value": d["value"] if d else None, "version": d["version"] if d else 0}
+        if method == "doc.set":
+            docs = s["docs"].setdefault(m, {}); cur = docs.get(p["name"])
+            if (cur["version"] if cur else 0) != p.get("version"): raise Err("conflict", "the note changed")
+            v = (cur["version"] if cur else 0) + 1; docs[p["name"]] = {"value": p["value"], "version": v}; return {"version": v}
+    if method == "machine.exec":
+        argv = p.get("argv") or ["sh", "-c", p.get("line", "")]
+        h = home(m)
+        env = {"HOME": h, "PATH": HERE + ":/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "HC_FAKE_DIR": D, "HC_FAKE_MACHINE": m}
+        if "HERDR_VOICE_PAUSE" in os.environ: env["HERDR_VOICE_PAUSE"] = os.environ["HERDR_VOICE_PAUSE"]
+        inp = base64.b64decode(p["input"]) if p.get("input") else b""
+        try:
+            r = subprocess.run(argv, input=inp, capture_output=True, cwd=h, env=env, timeout=float(p.get("timeout", 60)))
+            if r.returncode == 0 and r.stdout.startswith(b"sent"): answer_now(m, argv)
+            return {"code": r.returncode, "stdout": base64.b64encode(r.stdout).decode(), "stderr": base64.b64encode(r.stderr).decode(), "timed_out": False}
+        except subprocess.TimeoutExpired:
+            return {"code": None, "stdout": "", "stderr": "", "timed_out": True}
+        except OSError as e:
+            return {"code": 127, "stdout": "", "stderr": base64.b64encode(str(e).encode()).decode(), "timed_out": False}
+    raise Err("unknown_method", f"no method {method}")
+
+
+def answer_now(m, argv):
+    """A terminal set with `reply` ({say, words, hold}) answers the first message `hear` sends it before the call has come
+    back: its `say` runs, then the call holds the channel for `hold` seconds. Like the real herdr-core, `hc connect` answers
+    one request at a time, so calls the server makes meanwhile wait behind it. Used once."""
+    if not argv[0].endswith("/hear") or "--terminal" not in argv: return
+    tid = argv[argv.index("--terminal") + 1]
+    with Locked() as s:
+        t = s["terminals"].get(f"{m}/{tid}") or {}
+        rep = t.pop("reply", None)
+    if not rep: return
+    subprocess.run(["sh", rep["say"], rep["words"]], capture_output=True, cwd=home(m),
+                   env={"HOME": home(m), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HC_TERMINAL_ID": tid})
+    time.sleep(float(rep.get("hold", 0)))
+
+
+def connect():
+    for line in sys.stdin:
+        try: msg = json.loads(line)
+        except ValueError: continue
+        mid, method, p = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
+        log(via="rpc", method=method, params={k: v for k, v in p.items() if k not in ("data", "input")},
+            input=base64.b64decode(p["input"]).decode("utf-8", "replace") if p.get("input") else None)
+        try: out = {"jsonrpc": "2.0", "id": mid, "result": rpc(method, p)}
+        except Err as e: out = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": e.msg, "data": {"kind": e.kind}}}
+        except Exception as e: out = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(e), "data": {"kind": "internal"}}}
+        sys.stdout.write(json.dumps(out) + "\n"); sys.stdout.flush()
+
+
+# ---- what the tests set ------------------------------------------------------------------------
+def admin(args):
+    cmd = args[0]
+    with Locked() as s:
+        if cmd == "connected": s["connected"] = json.loads(args[1]); return 0
+        if cmd == "terminal":   # terminal <machine/tid> <json fields to merge>
+            t = s["terminals"].setdefault(args[1], {"state": "live", "turn": 0}); t.update(json.loads(args[2])); return 0
+        if cmd == "show":       # show <machine/tid>: the terminal as stored, inbox and keys included
+            print(json.dumps(s["terminals"].get(args[1]))); return 0
+        if cmd == "doc":        # doc <machine>: the note
+            d = s["docs"].get(args[1], {}).get("herdr-voice"); print(json.dumps(d)); return 0
+        if cmd == "setdoc":     # setdoc <machine> <json value>: replace the note, bumping its version
+            docs = s["docs"].setdefault(args[1], {}); cur = docs.get("herdr-voice")
+            docs["herdr-voice"] = {"value": json.loads(args[2]), "version": (cur["version"] if cur else 0) + 1}; return 0
+    sys.stderr.write("hc stub: no such admin command\n"); return 2
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if not a: sys.exit(2)
+    if a[0] == "connect": connect(); sys.exit(0)
+    if a[0] == "__stub": sys.exit(admin(a[1:]))
+    sys.exit(cli(a))

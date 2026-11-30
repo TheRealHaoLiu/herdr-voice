@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Voice</title>
+<style>
+  :root { --bg:#101214; --panel:#1a1d21; --line:#2a2f36; --ink:#e8eaed; --dim:#8b939e; --accent:#e0823d; --ok:#5fb58a; --bad:#e06a5f; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 -apple-system,system-ui,sans-serif; }
+  body { display:flex; flex-direction:column; padding:max(12px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom)); gap:12px; }
+  header { display:flex; gap:8px; align-items:center; }
+  select { flex:1; min-width:0; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:11px 10px; font-size:16px; }
+  button.small { background:var(--panel); color:var(--dim); border:1px solid var(--line); border-radius:10px; padding:11px 12px; font-size:15px; }
+  #logs { flex:1; min-height:0; display:flex; }
+  .log { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding:2px; }
+  .row { border-radius:12px; padding:10px 12px; max-width:92%; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .me { align-self:flex-end; background:#2b3440; }
+  .said { align-self:flex-start; background:var(--panel); border-left:3px solid var(--accent); }
+  .sys { align-self:center; color:var(--dim); font-size:14px; text-align:center; }
+  .err { align-self:center; color:var(--bad); font-size:14px; text-align:center; }
+  .row img { display:block; max-width:100%; margin-top:8px; border-radius:8px; }
+  .card pre { margin:8px 0 0; padding:8px; background:#0c0e10; border-radius:8px; font:13px/1.4 ui-monospace,Menlo,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+  details { align-self:stretch; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px 10px; }
+  details summary { color:var(--dim); font-size:14px; }
+  details pre { margin:8px 0 0; font:11px/1.35 ui-monospace,Menlo,monospace; overflow-x:auto; white-space:pre; color:#c9ced6; }
+  #talk { flex:none; height:112px; border-radius:22px; border:0; background:var(--accent); color:#1b1206; font-size:21px; font-weight:650;
+          user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:none; }
+  #stop { color:var(--bad); border-color:var(--bad); font-weight:600; }
+  #talk.rec { background:var(--bad); color:#fff; transform:scale(.98); }
+  #talk.rec.away { background:#3a3f47; color:var(--dim); }
+  #talk:disabled { background:#3a3f47; color:var(--dim); }
+  #gate { display:flex; flex-direction:column; gap:10px; margin:auto 0; }
+  #gate input { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:12px; font-size:16px; }
+  #gate button { background:var(--accent); border:0; border-radius:10px; padding:12px; font-size:17px; font-weight:600; }
+  #typed { display:flex; gap:8px; align-items:flex-end; }
+  #typed textarea { flex:1; min-width:0; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:11px 10px;
+                    font:16px/1.35 -apple-system,system-ui,sans-serif; resize:none; height:46px; max-height:140px; overflow-y:auto; }
+  #ann[aria-pressed="true"], #pin[aria-pressed="true"], #attach[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
+  .ann { align-self:flex-start; background:var(--panel); border-left:3px solid var(--ok); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div id="gate" hidden>
+  <div>Paste the access key once. It stays in this browser.</div>
+  <input id="key" type="password" autocomplete="off" autocapitalize="off" placeholder="Access key">
+  <button id="save">Continue</button>
+</div>
+<header id="top" hidden>
+  <select id="sess" aria-label="Session"></select>
+  <button class="small" id="refresh" aria-label="Refresh sessions">↻</button>
+  <button class="small" id="pin" aria-pressed="false" title="Pin: this device speaks for every session">📌</button>
+  <button class="small" id="ann" aria-pressed="false" title="Let agents speak up by themselves on this device">🔔</button>
+</header>
+<div id="logs" hidden></div>
+<!-- Not a form, and marked as not-a-login: a browser that sees a form offers its password, card and address filling over the box. -->
+<div id="typed" hidden><textarea id="text" rows="1" name="voice-message" autocomplete="off" data-form-type="other" data-1p-ignore data-lpignore="true" placeholder="Type, dictate, or /command"></textarea><button type="button" class="small" id="attach" aria-pressed="false" title="Send a picture with the next message">📎</button><input type="file" id="picture" accept="image/*" hidden><button type="button" class="small" id="go">Send</button><button type="button" class="small" id="stop" hidden>Stop</button></div>
+<button id="talk" hidden disabled>Hold to talk</button>
+<script>
+const $ = id => document.getElementById(id);
+const store = { get(k){ try { return localStorage.getItem(k); } catch { return null; } }, set(k,v){ try { localStorage.setItem(k,v); } catch {} } };
+let key = store.get("voice-key") || "";
+// Each browser is a device of its own: its id goes with every call, and the server keeps it in the hosts' shared note.
+let clientId = store.get("voice-client"); if (!clientId) { clientId = "page-" + Math.random().toString(36).slice(2, 12); store.set("voice-client", clientId); }
+let ctx, stream, rec, chunks = [], recording = false, working = false;
+
+// Show the newest message by scrolling the message list itself, never the page.
+function toEnd(el) { const l = el.classList.contains("log") ? el : el.closest(".log"); if (l) l.scrollTop = l.scrollHeight; }
+const logs = new Map(); // one conversation per session; only the selected one is visible
+function logFor(t) { if (!logs.has(t)) { const d = document.createElement("div"); d.className = "log"; d.hidden = true; $("logs").append(d); logs.set(t, d); } return logs.get(t); }
+function add(cls, text, t = $("sess").value) { const d = document.createElement("div"); d.className = "row " + cls; d.textContent = text; const log = logFor(t), last = log.lastElementChild; if (cls === "said" && last && last.tagName === "DETAILS" && Date.now() - last.at < 15000) last.before(d); else log.append(d); toEnd(d); return d; }
+function addScreen(text, t) { if (!text) return;
+  const last = logFor(t).lastElementChild; // a second look at the same turn updates the panel that is already there
+  if (last && last.tagName === "DETAILS") { last.querySelector("pre").textContent = text; last.at = Date.now(); return; }
+  const d = document.createElement("details"); const s = document.createElement("summary"); s.textContent = "What it wrote on screen"; const p = document.createElement("pre"); p.textContent = text; d.append(s, p); d.at = Date.now(); logFor(t).append(d); toEnd(d); }
+// A picture or file an agent showed with its words: fetched with the key, shown when it is a picture.
+async function attachFile(row, t, seq) {
+  try {
+    const r = await fetch("/api/file?t=" + encodeURIComponent(t) + "&seq=" + seq, { headers: { "x-voice-key": key, "x-voice-client": clientId } });
+    if (!r.ok) return;
+    const blob = await r.blob();
+    if (blob.type.startsWith("image/")) { const img = document.createElement("img"); img.src = URL.createObjectURL(blob); img.onload = () => toEnd(row); row.append(img); }
+    else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "file"; a.textContent = "  (attached file)"; row.append(a); }
+  } catch {}
+}
+// One line of the record, as a row: the person's words, an agent's spoken line, an announcement; who wrote it with say --to.
+function rowFor(x, t) {
+  const cls = x.who === "me" ? "me" : x.who === "announce" ? "ann" : "said";
+  const r = add(cls, (x.relayed ? "From " + x.relayed + ": " : "") + x.text, t);
+  if (x.at) r.title = new Date(x.at).toLocaleString();
+  if (x.file) attachFile(r, t, x.seq);
+  return r;
+}
+// Opening a session: its conversation, both sides, from the record on its host. Lines that were missed and that this device
+// is to read come on the stream instead, in order.
+async function loadHistory(t) {
+  const d = logFor(t);
+  try {
+    const { items } = await api("/api/history?t=" + encodeURIComponent(t) + "&limit=60");
+    d.replaceChildren();
+    for (const x of items) rowFor(x, t).style.opacity = ".8";
+    toEnd(d);
+  } catch (e) { add("err", e.message, t); }
+}
+async function api(path, opts = {}) {
+  const r = await fetch(path + (path.includes("?") ? "&" : "?") + "audio=1", { ...opts, headers: { ...(opts.headers || {}), "x-voice-key": key, "x-voice-client": clientId, "x-voice-name": "Web page" } });
+  if (r.status === 401) { key = ""; store.set("voice-key", ""); show(false); throw new Error("That key was not accepted."); }
+  const j = await r.json(); if (!r.ok && j.error) throw new Error(j.error); return j;
+}
+function show(ok) { if (!ok) $("stop").hidden = true;
+  for (const id of ["top","logs","typed","talk"]) $(id).hidden = !ok; $("gate").hidden = ok; }
+function ago(ms) { if (!ms) return ""; const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "now" : m < 60 ? m + "m ago" : m < 1440 ? Math.round(m / 60) + "h ago" : Math.round(m / 1440) + "d ago"; }
+function label(s) { const what = s.name || s.title || s.folder || s.address; const bits = [s.title && s.name ? null : (s.title ? s.folder : null), s.status === "working" ? "working" : s.status === "blocked" ? "needs you" : ago(s.active_ms)].filter(Boolean); return what + (bits.length ? "  ·  " + bits.join(" · ") : ""); }
+let pinMine = false;
+function paintPin(pin) { pinMine = !!pin?.mine; $("pin").setAttribute("aria-pressed", pinMine ? "true" : "false");
+  $("pin").title = pinMine ? "Pinned here: this device speaks for every session. Tap to release." : pin?.device ? "Pinned to another device. Tap to pin this one." : "Not pinned. Tap to make this device speak for every session."; }
+async function loadSessions() {
+  const keep = $("sess").value || store.get("voice-session");
+  const { sessions, pin } = await api("/api/sessions");
+  paintPin(pin);
+  const groups = new Map();
+  for (const s of sessions) { if (!groups.has(s.machine)) groups.set(s.machine, []); groups.get(s.machine).push(s); }
+  $("sess").replaceChildren(...[...groups].map(([m, list]) => { const g = document.createElement("optgroup"); g.label = m;
+    g.append(...list.map(s => { const o = document.createElement("option"); o.value = s.address; o.textContent = label(s); return o; })); return g; }));
+  if (keep && sessions.some(s => s.address === keep)) $("sess").value = keep;
+  $("talk").disabled = !sessions.length;
+  if ($("sess").value) openSession($("sess").value);
+}
+// ---- the voice: one line at a time ------------------------------------------------------------
+// Lines play in the order they arrive. Talking pauses what is playing; sending a message drops the rest, and the message
+// says how far the line being read was heard. Opening another session stops the old one's voice.
+const queue = []; let playing = null, playGen = 0;
+function phoneSpeak(text) { return new Promise(done => { try { if (!text || !window.speechSynthesis) return done(); const u = new SpeechSynthesisUtterance(text); u.onend = u.onerror = done; speechSynthesis.speak(u); } catch { done(); } }); }
+function enqueue(item) { queue.push(item); if (!playing) next(); }
+async function next() {
+  const item = queue.shift(); if (!item) { playing = null; return; }
+  const gen = playGen;
+  playing = { ...item, started: 0, duration: 0, firstReading: true };
+  try {
+    if (item.audio && ctx) {
+      const bin = Uint8Array.from(atob(item.audio), c => c.charCodeAt(0));
+      const buf = await ctx.decodeAudioData(bin.buffer);
+      if (gen !== playGen) return;
+      await new Promise(done => { const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination); src.onended = done; playing.src = src; playing.started = ctx.currentTime; playing.duration = buf.duration; src.start(); });
+    } else await phoneSpeak(item.say);
+  } catch {}
+  if (gen === playGen) next();
+}
+function stopVoice(t) { // t: only that session's lines; nothing: everything
+  for (let i = queue.length - 1; i >= 0; i--) if (!t || queue[i].thread === t) queue.splice(i, 1);
+  if (playing && (!t || playing.thread === t)) { playGen++; try { playing.src?.stop(); } catch {} try { speechSynthesis.cancel(); } catch {} playing = null; if (queue.length) next(); }
+}
+// How far the line being read was heard, from how far it has played: a clip's words are taken to be spread evenly.
+function heardSoFar() {
+  if (!playing || !playing.duration || !ctx) return null;
+  const words = playing.say.split(/\s+/).filter(Boolean);
+  const n = Math.floor(words.length * Math.min(1, (ctx.currentTime - playing.started) / playing.duration));
+  if (!n || n >= words.length) return null;
+  return words.slice(Math.max(0, n - 8), n).join(" ");
+}
+const workingOn = new Set(); // sessions with a task in progress; the button reflects the selected one
+function paintBusy(text) { working = workingOn.has($("sess").value); $("stop").hidden = !working; $("talk").textContent = working ? "Hold to steer" : (text || "Hold to talk"); }
+function setBusy(b, text, t = $("sess").value) { if (b) workingOn.add(t); else workingOn.delete(t); paintBusy(text); }
+// Words while you talk: while the button is held, the recording so far is transcribed about once a second and shown in a
+// faded bubble. On release the whole clip is transcribed once more and that text is what gets sent.
+const LIVE = !/[#&]nolive\b/.test(location.hash); // on by default; add #nolive to the address to switch it off
+let live = null, liveGen = 0, liveBusy = false, liveTimer = 0;
+function liveTick(t, gen) {
+  if (liveBusy || !recording || gen !== liveGen || !chunks.length) return;
+  liveBusy = true;
+  const blob = new Blob(chunks, { type: rec.mimeType });
+  api("/api/hear?t=" + encodeURIComponent(t), { method: "POST", headers: { "content-type": blob.type || "audio/mp4" }, body: blob })
+    .then(h => { if (gen !== liveGen || !h.heard) return; if (!live) { live = add("me", "", t); live.style.opacity = ".55"; } live.textContent = h.heard + " …"; toEnd(live); })
+    .catch(() => {}).finally(() => { liveBusy = false; });
+}
+function dropLive() { live?.remove(); live = null; }
+async function hear(blob, t) { // speech to text first, so your words show at once, before the agent has answered
+  let h; try { h = await api("/api/hear?t=" + encodeURIComponent(t), { method: "POST", headers: { "content-type": blob.type || "audio/mp4" }, body: blob }); } catch (e) { dropLive(); throw e; }
+  if (!h.heard) { dropLive(); add("err", h.error || "I didn't catch anything.", t); return null; }
+  const d = live || add("me", "", t); live = null; d.style.opacity = ""; d.textContent = h.heard; return h.heard;
+}
+$("stop").onclick = async () => { const t = $("sess").value; stopVoice(t);
+  try { const j = await api("/api/stop?t=" + encodeURIComponent(t), { method: "POST" }); add("sys", j.stopped ? "Stopped." : (j.error || "Could not stop it."), t); } catch (e) { add("err", e.message, t); } };
+// A permission request: what is asked, in full, with Allow and Deny when it can be answered from here. A tap, never a
+// spoken word, so a misheard word cannot approve a command. The card shows exactly the request an Allow names.
+const asking = new Map(); // session -> the request now shown with buttons, so it is not shown twice
+function showAsk(ask, t, quiet = false) {
+  if (asking.get(t) === ask.what) return;
+  asking.set(t, ask.what);
+  const row = add("ann card", ask.permission ? "It is asking for permission:" : ask.text, t);
+  if (ask.permission) { const pre = document.createElement("pre"); pre.textContent = ask.shown || "(no request text)"; row.append(pre); }
+  if (ask.can) {
+    const bar = document.createElement("div"); bar.style.cssText = "display:flex;gap:8px;margin-top:8px";
+    const mk = (lbl, choice) => { const b = document.createElement("button"); b.className = "small"; b.textContent = lbl; b.style.flex = "1";
+      b.onclick = () => answerAsk(ask, t, choice, row, bar); return b; };
+    const yes = mk("Allow this", "allow"), no = mk("Deny", "deny"); yes.style.color = "var(--ok)"; yes.style.borderColor = "var(--ok)"; no.style.color = "var(--bad)"; no.style.borderColor = "var(--bad)";
+    bar.append(yes, no); row.append(bar);
+  } else if (ask.permission) add("sys", "This one can only be answered in Herdr.", t);
+  toEnd(row);
+  if (!quiet) enqueue({ thread: t, audio: ask.audio, say: ask.say });
+}
+async function checkAsk(t) { if (!t) return; try { const j = await api("/api/screen?t=" + encodeURIComponent(t)); if (j.ask) showAsk(j.ask, t, true); else asking.delete(t); } catch {} }
+async function answerAsk(ask, t, choice, row, bar) {
+  for (const b of bar.children) b.disabled = true;
+  try {
+    const r = await api("/api/answer?t=" + encodeURIComponent(t) + "&choice=" + choice, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ what: ask.what }) });
+    asking.delete(t);
+    if (r.changed) { bar.remove(); row.firstChild.textContent = "That request was replaced by a new one. Nothing was pressed:"; if (r.ask) showAsk(r.ask, t); return; }
+    if (!r.answered) { bar.remove(); add("err", r.error || "Could not answer it.", t); return; }
+    bar.remove(); row.firstChild.textContent = choice === "allow" ? "Allowed:" : "Denied:";
+    if (choice === "allow") follow(t); // the task goes on: keep following it
+  } catch (e) { for (const b of bar.children) b.disabled = false; add("err", e.message, t); }
+}
+// Following a turn: the agent's spoken lines come on the stream; a collect says when it is done or what it asks.
+async function follow(t) {
+  setBusy(true, "Working…", t);
+  try { let j; do { j = await api("/api/collect?t=" + encodeURIComponent(t), { method: "POST" }); if (j.ask) showAsk(j.ask, t); } while (j.status === "working");
+        addScreen(j.screen, t); }
+  catch (e) { add("err", e.message, t); }
+  setBusy(false, undefined, t);
+}
+let picture = null; // {name, data} waiting to go with the next message
+async function send(text, spoken, t = $("sess").value, interrupted = heardSoFar()) {
+  store.set("voice-session", t);
+  stopVoice(t); // sending drops the rest of the reply being read
+  resumeVoice();
+  const body = { text, ...(interrupted ? { interrupted } : {}), ...(picture ? { image: picture } : {}) };
+  if (picture) { picture = null; $("attach").setAttribute("aria-pressed", "false"); }
+  try {
+    const j = await api("/api/say?t=" + encodeURIComponent(t) + (spoken ? "&spoken=1" : ""), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (j.note) add("sys", j.note, t);
+    if (j.error) { add("err", j.error, t); if (j.ask) showAsk(j.ask, t); return; }
+    if (j.stopAgent || j.command) { if (j.command) add("sys", "Entered as a command.", t); return; }
+    if (j.steered) { // the words wait until the agent's current step ends; "Send now" has it read them at once
+      const row = add("sys", "Sent mid-task. It reads this when its current step ends. ", t);
+      const b = document.createElement("button"); b.className = "small"; b.textContent = "Send now"; row.append(b);
+      b.onclick = async () => { b.disabled = true;
+        try { const r = await api("/api/now?t=" + encodeURIComponent(t), { method: "POST" }); row.textContent = r.sent ? "Sent mid-task, and pushed through now." : "Sent mid-task. " + (r.error || "Could not push it through."); }
+        catch (e) { row.textContent = "Sent mid-task. " + e.message; } };
+      return;
+    }
+    if (j.status === "working") await follow(t);
+  } catch (e) { add("err", e.message, t); }
+}
+function pauseVoice() { try { if (ctx && ctx.state === "running") ctx.suspend(); } catch {} try { speechSynthesis.pause(); } catch {} }
+function resumeVoice() { try { ctx?.resume(); } catch {} try { speechSynthesis.resume(); } catch {} }
+// The reply stays paused while the words are turned into text; it goes on if nothing was heard, and is dropped once sent.
+async function sendSpoken(blob, at) {
+  const t = $("sess").value;
+  $("talk").textContent = "Listening to that…";
+  try { const words = await hear(blob, t); if (words) await send(words, true, t, at); } catch (e) { add("err", e.message, t); }
+  resumeVoice(); paintBusy();
+}
+async function start(e) {
+  e.preventDefault(); if (recording) return; holding = true;
+  try { if (e.pointerId !== undefined) $("talk").setPointerCapture(e.pointerId); } catch {} // keep the finger's moves and its release, wherever it goes
+  try {
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+    heldAt = heardSoFar(); // how far the line being read had got when the person started talking
+    pauseVoice(); // talking over a reply pauses it
+    stream = stream || await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!holding) { resumeVoice(); return; } // let go while the microphone question was showing
+    chunks = []; rec = new MediaRecorder(stream);
+    rec.ondataavailable = ev => ev.data.size && chunks.push(ev.data);
+    rec.onstop = async () => { const blob = new Blob(chunks, { type: rec.mimeType });
+      if (cancelled || Date.now() - began < 500 || blob.size <= 2500) {
+        dropLive(); add("sys", cancelled ? "Cancelled. Nothing was sent." : "Hold the button while you talk. Nothing was sent."); cancelled = false;
+        resumeVoice(); paintBusy(); return;
+      }
+      sendSpoken(blob, heldAt); };
+    dropLive(); const gen = ++liveGen, t = $("sess").value;
+    if (LIVE) rec.start(1000); else rec.start(); recording = true; away = false; began = Date.now();
+    clearInterval(liveTimer); if (LIVE) liveTimer = setInterval(() => liveTick(t, gen), 1000); $("talk").classList.add("rec"); $("talk").textContent = "Listening… (slide up to cancel)";
+  } catch (err) { resumeVoice(); add("err", "Microphone not available: " + err.message); }
+}
+// Cancelling: while holding, slide the finger away from the button and let go, and nothing is sent. On a keyboard, Esc while
+// holding the space bar does the same. A hold the system interrupts is cancelled too, not sent.
+let cancelled = false, away = false, began = 0, holding = false, heldAt = null;
+function stop(e, cancel = false) { e.preventDefault(); holding = false; if (!recording) return; recording = false; clearInterval(liveTimer); liveGen++;
+  $("talk").classList.remove("rec", "away"); away = false; cancelled = cancel; rec.stop(); }
+$("talk").addEventListener("pointerdown", start);
+$("talk").addEventListener("pointermove", e => { if (!recording) return; const r = $("talk").getBoundingClientRect();
+  const out = e.clientX < r.left - 40 || e.clientX > r.right + 40 || e.clientY < r.top - 70 || e.clientY > r.bottom + 40;
+  if (out !== away) { away = out; $("talk").classList.toggle("away", out); $("talk").textContent = out ? "Let go to cancel" : "Listening… (slide up to cancel)"; } });
+$("talk").addEventListener("pointerup", e => stop(e, away));
+$("talk").addEventListener("pointercancel", e => stop(e, true));
+const typing = () => ["INPUT","SELECT","TEXTAREA"].includes(document.activeElement?.tagName);
+addEventListener("keydown", e => { if (e.code === "Space" && !e.repeat && !typing() && !$("talk").hidden) start(e); else if (e.code === "Space" && !typing()) e.preventDefault(); });
+addEventListener("keyup", e => { if (e.code === "Space" && !typing()) stop(e); });
+addEventListener("keydown", e => { if (e.code === "Escape" && recording) stop(e, true); });
+$("talk").addEventListener("contextmenu", e => e.preventDefault());
+// The text box takes several lines: Enter sends (so does the Send button), Shift+Enter makes a new line. An Enter that
+// only confirms a word being composed (Chinese and other input methods) sends nothing.
+// A typed line that starts with "/" is passed to the agent as a slash command.
+function fitText() { const el = $("text"); el.style.height = "46px"; el.style.height = Math.min(Math.max(el.scrollHeight + 2, 46), 140) + "px"; }
+$("text").addEventListener("input", fitText);
+function sendTyped() { const v = $("text").value.trim(); if (!v) return; $("text").value = ""; fitText();
+  try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); ctx.resume(); } catch {}
+  add("me", (picture ? "[picture] " : "") + v); // shown as it is sent, so the agent's words can never land above it
+  send(v, false); }
+$("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); sendTyped(); } });
+$("go").addEventListener("click", sendTyped);
+$("attach").onclick = () => { if (picture) { picture = null; $("attach").setAttribute("aria-pressed", "false"); add("sys", "The picture was taken off."); } else $("picture").click(); };
+$("picture").onchange = () => { const f = $("picture").files[0]; $("picture").value = ""; if (!f) return;
+  if (f.size > 8 * 1024 * 1024) { add("err", "That picture is too large (8 MB at most)."); return; }
+  const r = new FileReader(); r.onload = () => { picture = { name: f.name, data: String(r.result).split(",")[1] }; $("attach").setAttribute("aria-pressed", "true"); add("sys", "A picture will go with your next typed message."); };
+  r.readAsDataURL(f); };
+function openSession(t) { stopVoice(); store.set("voice-session", t); for (const [k, d] of logs) d.hidden = k !== t; logFor(t).hidden = false; paintBusy(); loadHistory(t); checkAsk(t); }
+$("sess").addEventListener("change", () => openSession($("sess").value));
+$("pin").onclick = async () => { try { const { pin } = await api("/api/pin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: !pinMine }) });
+  paintPin(pin); add("sys", pin.mine ? "Pinned: this device speaks for every session, whatever you talk from." : "Released: the device you last talked from speaks."); } catch (e) { add("err", e.message); } };
+// The device's stream: the agents' spoken lines in the open session, announcements from any session, and the person's own
+// words sent from another device. The server says which lines this device is to read aloud (play).
+let annOn = store.get("voice-announce") !== "off", streamLast = -1, streamEpoch = 0, streaming = false;
+function annPaint() { $("ann").setAttribute("aria-pressed", annOn ? "true" : "false"); }
+async function listen() {
+  if (streaming) return; streaming = true;
+  while (key) {
+    try {
+      const j = await api("/api/announcements?after=" + streamLast + "&wait=25&announce=" + (annOn ? 1 : 0));
+      if (streamLast < 0 || j.epoch !== streamEpoch) { streamLast = streamEpoch && j.epoch !== streamEpoch ? -1 : j.last; streamEpoch = j.epoch; continue; }
+      for (const x of j.items) {
+        streamLast = Math.max(streamLast, x.id);
+        if (x.kind === "announcement") { const r = add("ann", "From " + x.from + ": " + x.text); if (x.file) attachFile(r, x.address, x.seq); }
+        else rowFor(x, x.address);
+        if (x.play) enqueue({ thread: x.address, audio: x.audio, say: x.say });
+      }
+    } catch { await new Promise(r => setTimeout(r, 3000)); }
+  }
+  streaming = false;
+}
+$("ann").onclick = () => { annOn = !annOn; store.set("voice-announce", annOn ? "on" : "off"); annPaint();
+  try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); ctx.resume(); } catch {}
+  add("sys", annOn ? "Announcements on: agents can speak up by themselves on this device while this page is open." : "Announcements off on this device."); };
+$("refresh").onclick = () => loadSessions().catch(e => add("err", e.message));
+$("save").onclick = () => { key = $("key").value.trim(); store.set("voice-key", key); $("key").value = ""; boot(); };
+async function pairFromLink() { // opened from a pairing QR code: trade the one-time code for the key
+  const m = /[#&]pair=([A-Za-z0-9_-]{20,80})/.exec(location.hash); if (!m) return;
+  history.replaceState(null, "", location.pathname);
+  try { const r = await fetch("/api/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: m[1] }) });
+    const j = await r.json(); if (j.key) { key = j.key; store.set("voice-key", key); } else pairError = j.error || "Pairing failed."; } catch { pairError = "Pairing failed."; }
+}
+let pairError = "";
+async function boot() { annPaint(); await pairFromLink(); if (pairError) { $("gate").firstElementChild.textContent = pairError + " Or paste the access key."; pairError = ""; }
+  if (!key) return show(false); show(true);
+  // Ask for the microphone as the page opens, not at the first hold: the question would otherwise appear under the finger.
+  try { navigator.mediaDevices?.getUserMedia({ audio: true }).then(s => { if (stream) s.getTracks().forEach(t => t.stop()); else stream = s; }).catch(() => {}); } catch {}
+  try { await loadSessions(); listen(); add("sys", "Hold the button and talk. On a computer, hold the space bar. A typed /command is passed straight through."); } catch (e) { if (key) add("err", e.message); } }
+boot();
+</script>
+</body>
+</html>

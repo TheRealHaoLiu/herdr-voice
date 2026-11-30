@@ -1,0 +1,185 @@
+# server
+
+An optional gateway for clients that cannot transcribe speech or reach a host by themselves: the web page in
+`index.html`, and thin clients such as the handheld in [`../clients/handheld`](../clients/handheld). It follows
+[`CONTRACT.md`](../CONTRACT.md) like any other client. It is Bun and TypeScript with no third-party packages.
+
+Status: moved in from the earlier server and changed to follow the contract. Run once against a real herdr-core (0.1.22)
+in an isolated test bed (the phone app's, `ios/tools/testbed/`), in the local mode on loopback, with the test bed's scripted
+fake agent: the install, sessions, typed and spoken words through `hear`, the stream and which device plays, heard marks
+and the pin in the shared note, Allow, Deny and a changed request, send now, stop, history, `say --show` files, a picture,
+a slash command, speech jobs with a stub worker, the handheld's `hvc/api.py` calls, and every route the page calls. A
+second isolated core added as a machine (`hc machine add --via`) stood in for another host (`on: <machine>`). Not tried:
+a real agent program, a real browser or microphone, a real handheld device, real speech, the network mode and pairing, a
+machine reached over ssh. The tests (see "Tests") still run against a stand-in.
+
+## How it follows the contract
+
+- **The person's words go through `hear`** on the agent's host, with the words on standard input (`hear --stdin`).
+  Tagging, the notes, tidying, the standing instruction, Deny-first and sending are `hear`'s. A typed line that starts
+  with `/` is a slash command. Allow, Deny, send now and stop are `hear --answer`, `--now` and `--stop`; an Allow
+  carries the full request the person was shown, and when the request on screen is another one by now nothing is pressed.
+- **The agent's words come from the host's record** (`threads/<terminal>.tsv`, written by `say`). One call per host lists
+  the newest line number of every thread; only threads that moved are read.
+- **The host commands are installed the way the phone app installs them**: `say`, `hear`, `instruction` and the program
+  descriptions from this repository's `host/` and `programs/`, into `~/.local/share/herdr-voice` on each host (on this
+  machine `$HERDR_VOICE_DIR` when it is set), compared file by file, modes as `host/install` sets them. `config` is left
+  alone: the phone app writes it, and the commands have defaults without it.
+- **Heard marks, the pin and the devices** live in herdr-core's shared note `herdr-voice` on each host, with the keys and
+  format the phone app uses (`ios/Core/Sources/HerdrVoiceCore/Note.swift`), so the page, the handheld and the phone see
+  the same state. Each page or handheld that connects is a device with its own id (the `x-voice-client` header) and name
+  (`x-voice-name`), kept fresh in every host's note while it is connected.
+- **Which device speaks**: a pinned device speaks for every thread; otherwise the device the person last talked to that
+  thread from; if that one is offline nobody speaks and lines wait as unheard. On one device, one voice at a time: only the
+  thread it has open is read aloud (announcements aside), and opening a thread reads what was missed, in order.
+- **The rules that need the sound run here**, where speech is transcribed: the phantom guard (a near-silent clip, or a
+  transcript that is only a phantom phrase, is not sent), the phrase for yes (recognised by sound and sent as written in the
+  host's `config`), and the phrase that stops the agent (a whole spoken message that is the phrase stops the turn and sends
+  no text). They are ported from the phone app (`rules.ts`); the tests run the phone app's test cases against them.
+- **Speech stays out of this process.** A worker on the same machine takes speech jobs (see "The speech worker").
+- **Other machines** are reached through this machine's herdr-core: addresses like `machine/t7`, and every host call
+  carries herdr-core's `on: <machine>`.
+
+## Files
+
+| File | What |
+|---|---|
+| `server.ts` | The server: HTTP routes, devices, the watch on the records, which device speaks |
+| `core.ts` | herdr-core over `hc connect` (JSON-RPC), and one host: install, records, `hear`, the shared note |
+| `rules.ts` | The rules shared with the phone app, ported from its Swift code |
+| `speech.ts` | Speech jobs for the worker, and turning a clip into 16 kHz mono WAV |
+| `index.html` | The web page |
+| `bin/setup` | Creates the access key and the certificate (needs `openssl`) |
+| `bin/herdr-voice-server` | Start, stop, status and settings |
+| `config.example.json` | The settings file |
+| `tests/` | `bun test` (see "Tests") |
+
+## Running it
+
+Needs `bun`, `openssl` and herdr-core (`hc`) on this machine; `ffmpeg` for the web page's recordings (a handheld that
+sends 16 kHz mono WAV does not need it). `bin/herdr-voice-server check` says which it finds.
+
+```sh
+bin/herdr-voice-server start          # as an hc terminal; `run` stays in the foreground
+bin/herdr-voice-server mode network   # also listen on this machine's network address (then restart)
+bin/herdr-voice-server status | stop | port <n> | voice <name> | key | pin-home <name>
+```
+
+By default it listens only on this machine's loopback address, port 8443. In the network mode it also listens on the one
+network address `bin/setup` found, and a plain-HTTP door on the next port serves the public certificate authority and
+nothing else. The optional home check (`pin-home`) stops the server when this machine leaves the home network.
+
+### Pairing
+
+A device trades a one-time code (two minutes, single use) for the access key, so the key itself is never shown. A code is
+handed out only to a request from this machine that carries the key:
+
+```sh
+s=~/.local/state/herdr-voice
+printf 'x-voice-key: %s\n' "$(cat "$s/psk")" | curl -s --cacert "$s/tls/ca.crt" -H @- -X POST https://127.0.0.1:8443/api/pair-code
+```
+
+The answer holds `url` (open it on a phone, or show it as a QR code for the handheld's camera) and `cert_url`.
+
+## Settings
+
+`~/.config/herdr-voice/config.json` (`HERDR_VOICE_CONFIG`), read at start:
+
+| Key | What |
+|---|---|
+| `allow` | A regular expression of source addresses let in. Without it the access key and HTTPS are the gate. |
+| `guard` | `false` switches the phantom guard off. Default on. |
+| `stop` | The phrase that stops the agent; default "Sierra Tango". While it clashes with the host's phrase for yes it is not used. |
+
+The state folder `~/.local/state/herdr-voice` (`HERDR_VOICE_STATE`) holds the access key (`psk`), the certificate
+(`tls/`), `mode`, `address`, `port`, `voice`, and `tmp/` for converting clips. Environment variables used by the tests
+and for unusual set-ups: `HERDR_VOICE_PORT`, `HERDR_VOICE_MODE`, `HERDR_VOICE_BIND`, `HERDR_VOICE_DIR`,
+`HERDR_VOICE_HC` (the herdr-core command), `HERDR_VOICE_FFMPEG`, and the timings `HERDR_VOICE_COLLECT_WAIT_MS`,
+`HERDR_VOICE_GRACE_MS`, `HERDR_VOICE_POLL_MS`, `HERDR_VOICE_WATCH_MS`.
+
+The server keeps no conversation of its own: the record on each host is the conversation.
+
+## Routes
+
+Every route under `/api/` except `/api/pair` needs the access key (`x-voice-key`). `t` is a terminal address (`t7`, or
+`machine/t7`).
+
+| Route | What |
+|---|---|
+| `POST /api/pair` `{code}` | the access key for a one-time code |
+| `POST /api/pair-code` | a one-time code (from this machine only, network mode only) |
+| `GET /api/sessions` | agents on this machine and on connected machines; the pin |
+| `GET /api/history?t=&limit=` | opens the thread: its record, both sides; lines this device is to read now come on the stream instead |
+| `GET /api/announcements?after=&wait=&announce=0\|1` | the device's stream (long poll): spoken lines of its open thread, announcements, the person's words from other devices; `play` says which to read aloud, `audio` is the voice when a worker is there |
+| `POST /api/hear` (a clip) | speech to text, with the phantom guard; the words as heard |
+| `POST /api/say?t=[&spoken=1]` `{text, interrupted?, image?}` | the person's words, through `hear` |
+| `POST /api/collect?t=` | waits until the turn is no longer working (or 25 s): its state, what it asks, what it wrote on screen |
+| `POST /api/answer?t=&choice=allow\|deny` `{what}` | answers a permission request; `what` is the request as it was shown |
+| `POST /api/now?t=`, `POST /api/stop?t=` | send now, stop the turn |
+| `POST /api/pin` `{on}` | this device pins itself, or releases the pin, on every host |
+| `GET /api/screen?t=`, `GET /api/file?t=&seq=` | state and screen text; a file an agent showed with `say --show` |
+
+## The speech worker
+
+Speech is done by a separate program on this machine, which asks for work over the loopback address with the access key:
+
+- `GET /api/speech/next?wait=<seconds>` (long poll, at most 30 s) answers `{job: null}` or a job:
+  `{id, kind: "stt", wav}` (base64, 16 kHz mono 16-bit WAV) or `{id, kind: "tts", text, voice}`.
+- `POST /api/speech/done` with `{id, text}` for speech to text, `{id, audio}` (base64 WAV) for a voice, or `{id, error}`.
+
+When no worker has asked for 40 seconds, speech fails at once with words for the screen, and clients fall back to typing
+(and the web page to the browser's own voice). The Mac helper (`mac/helper/`) is this worker while it runs (Parakeet for
+speech to text, Kokoro for the voice; see its README, "The speech worker").
+
+## Security
+
+Whoever can use the page can type into any listed agent, and some agents may run without permission prompts. Treat the
+access key like a shell login. HTTPS only (the second, plain-HTTP port serves the public certificate and nothing else).
+The access key is compared in constant time. The certificate authority can only vouch for the addresses the server listens
+on, and its signing key is deleted when it is made. Speech jobs and pairing codes are only handed out on this machine.
+
+## Tests
+
+```sh
+cd server && bun test
+```
+
+The tests never reach herdr-core: `tests/hc` is a stand-in for `hc` (JSON-RPC for `hc connect`, and the commands `hear`
+runs), put first on the server's `PATH`. Everything they write is under `~/Library/Caches/herdr-voice-monorepo-build/server/`:
+the state folder with a throwaway key and certificate, the stand-in machines' folders, and the hosts' data folders, into
+which the server installs the real `host/say` and `host/hear`. The server listens on a free loopback port. A mock speech
+worker answers jobs. The files:
+
+| File | What |
+|---|---|
+| `tests/rules.test.ts` | the ported rules, with the phone app's own test cases |
+| `tests/routes.test.ts` | the routes the page and the handheld use, through the real `hear` and `say` |
+| `tests/handheld.test.ts` | the handheld's own client code (`clients/handheld/hvc/api.py`) against this server: pairing, the chain check, its routes |
+| `tests/settings.test.ts` | the settings, the host's phrase for yes, the page |
+
+Bun's TLS check does not take the certificate authority's name constraint, so the Bun tests do not check the chain; the
+handheld test does, with Python's OpenSSL.
+
+## Rules held twice
+
+These rules live in the phone app's Swift code and again in `rules.ts`. A change to one belongs in the other:
+
+- the phantom guard: near silence, the phantom phrases, sounds that are never words (`VoiceGuard.swift`);
+- the phrase for yes: its cleaning, its recognition by spelling and by sound, the notice when a message is dropped
+  (`VoiceGuard.swift`);
+- the phrase that stops the agent: its default, the clash with the phrase for yes, the looser match (`StopPhrase.swift`);
+- the record line format (`Message.swift`), the shared note's format and the heard and pin rules (`Note.swift`,
+  `Rules.swift`), unheard lines and the mark on sending (`SpeakingRules.swift`), one voice at a time (`SpeakingRules.swift`);
+- how a call of `hear` is built and its reply read, with the reasons in plain words (`Hear.swift`);
+- what is shown of a permission request, display names, what the agent wrote during a turn (`Rules.swift`, `Herdr.swift`,
+  `Thread.swift`).
+
+## Not done, and known limits
+
+- A line counts as heard when it is handed to the device to be played, not when it starts playing.
+- The web page and the handheld have no mute; the handheld cannot pin itself (it follows a pin set elsewhere).
+- Records of terminals herdr-core no longer knows are not swept here (the phone app does that).
+- A message left in an agent's input box is not submitted first, as the phone app does.
+- An announcement is read after the lines already waiting, not straight after the one being read.
+- The phrase for yes in the guard comes from the host of the thread; `/api/hear` without `t` uses the host of the
+  device's open thread, else this machine's.
