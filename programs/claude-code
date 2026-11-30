@@ -1,0 +1,31 @@
+# claude-code: Claude Code, as herdr-core names it.
+# Format: key=value lines, "#" comments. Read by sed, never run. See programs/README.md.
+# Claude Code is the only program the earlier voice front ends have been used with.
+
+# Permission prompt: allow and deny are keys as `hc keys` takes them.
+# Used by the earlier front ends for answering a prompt. The sources do not record a
+# separate test of each key.
+allow=1
+deny=esc
+
+# Make the program take a waiting message at once. Claude Code shows
+# "Queued, ctrl+enter to send now". Tried: with a command running, the message was read
+# at once and the command moved to the background, not killed (Claude Code 2.1.327).
+# Tried again through `hear --now` (Claude Code 2.1.332): a message sent during a 40 second
+# command was answered 4 seconds later.
+# Not tried: ctrl+x ctrl+s, which Claude Code's documentation names as the same action
+# working in any terminal; ctrl+enter arrives as a plain enter in a terminal that does not
+# report extended keys.
+now=ctrl+enter
+
+# Slash commands are typed key by key, then enter. This is what the earlier server does.
+# hc send cannot be used: it wraps the text in a tag, and the program then does not see a
+# slash command. The program may forget the standing instruction afterwards (/clear,
+# /compact), so the message after a slash command carries it again.
+slash=keys
+
+# Stopping a turn is hc interrupt, as for every program (see programs/README.md).
+# One press is not always enough: with vim-style input the first press only leaves insert mode.
+
+# The pending request: herdr-core gives it in the status message, "approve <tool>: <what>".
+# Not recorded: what the program asks while it starts (trust prompts and the like).

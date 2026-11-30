@@ -1,0 +1,19 @@
+# codex: Codex, as herdr-core names it.
+# Format: key=value lines, "#" comments. Read by sed, never run. See programs/README.md.
+
+# Permission prompt. The prompt reads "Yes, proceed (y)" and esc cancels.
+# Not tried: these keys were written from the program's own screen and documentation and
+# have not been run against a real prompt.
+allow=y
+deny=esc
+
+# now: not known, so absent. Not tried.
+
+# slash: not tried, so absent. A client refuses typed slash commands for this program.
+
+# Stopping a turn is hc interrupt, as for every program (see programs/README.md). Not tried.
+
+# The pending request: not given by herdr-core in a form that has been checked. The earlier
+# server read it off the screen: the line that starts with "$" (after an optional bar),
+# and fell back to herdr-core's status message. Not tried against a real prompt.
+# Not recorded: what the program asks while it starts.
