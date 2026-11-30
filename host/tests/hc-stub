@@ -1,0 +1,28 @@
+#!/bin/sh
+# A stand-in for hc, used by the tests. It never talks to herdr-core.
+# It logs every call to $HC_STUB_DIR/calls: a line "@@ <subcommand>", then one line per argument
+# starting with "> ", then a line "==". It answers from files the test case prepared in $HC_STUB_DIR:
+#   <sub>.<n>.json   the output of the n-th call to <sub> (counting from 1), else
+#   <sub>.json       the output of every call to <sub>
+#   <sub>.rc         the exit status of every call to <sub> (default 0); <sub>.<n>.rc for the n-th
+# "get" with no prepared output fails.
+D=${HC_STUB_DIR:?HC_STUB_DIR is not set}
+sub=${1:-}
+# the caller's terminal id as hc would see it, one line per call ("-" when there is none)
+printf '%s\n' "${HC_TERMINAL_ID:--}" >> "$D/sender"
+{
+  printf '@@ %s\n' "$sub"
+  [ $# -gt 0 ] && shift
+  for a in "$@"; do printf '> %s\n' "$a"; done
+  printf '==\n'
+} >> "$D/calls"
+n=$(cat "$D/$sub.count" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$D/$sub.count"
+if [ -f "$D/$sub.$n.json" ]; then cat "$D/$sub.$n.json"
+elif [ -f "$D/$sub.json" ]; then cat "$D/$sub.json"
+elif [ "$sub" = get ]; then echo "stub: no canned answer for get" >&2; exit 1
+else echo '{"ok":true}'; fi
+if [ -f "$D/$sub.$n.rc" ]; then exit "$(cat "$D/$sub.$n.rc")"; fi
+if [ -f "$D/$sub.rc" ]; then exit "$(cat "$D/$sub.rc")"; fi
+exit 0

@@ -1,0 +1,520 @@
+#!/bin/sh
+# hear: the person's words, and a client's actions on an agent (see CONTRACT.md, "The person's
+# words", "Saying yes, and stopping" and "Where the rules run").
+#
+#   hear --terminal <t> [--device <id>] [--typed] [--interrupted "<last words heard>"]
+#                       [--unheard <n>] [--image <path>] [--] "<words>"
+#   hear --terminal <t> --answer allow --shown "<request the person saw>"
+#   hear --terminal <t> --answer deny [--shown "<request the person saw>"]
+#   hear --terminal <t> --now
+#   hear --terminal <t> --stop
+#   hear --stdin ...   the free texts (words, interrupted, shown, image) are read from standard
+#                      input, one "<name><TAB><value>" line each, instead of from the arguments
+#
+# <t> is the terminal's herdr-core address. Prints one line on stdout: a status word, then detail
+# (see host/README.md). Errors go to stderr.
+# Exit status: 0 done or a normal refusal, 2 wrong use, 3 could not do it.
+# Data directory: $HERDR_VOICE_DIR if set, otherwise the directory this script lives in.
+# Nothing from the arguments is ever run by the shell or given to hc as an option.
+
+umask 077
+set -f
+PROG=hear
+DATA="${HERDR_VOICE_DIR:-$(cd "$(dirname "$0")" && pwd -P)}"
+PATH="$PATH:${HOME:-/nonexistent}/.local/bin"
+# When the caller is itself inside a herdr-core terminal, hc marks what it sends with that
+# terminal as the sender, and the message would no longer start with the tag. The sender here
+# is the person, so the caller's own terminal id is dropped.
+unset HC_TERMINAL_ID
+MAXWORDS=4000
+DEFAULT_YES="Oscar Kilo"
+
+die() { code=$1; shift; echo "$PROG: $*" >&2; exit "$code"; }
+fail() { die 3 "$@"; }
+out() { printf '%s\n' "$*"; }
+helptext() {
+  cat <<USAGE
+usage: hear --terminal <t> [--device <id>] [--typed] [--interrupted "<words>"] [--unheard <n>]
+            [--image <path>] [--] "<words>"
+       hear --terminal <t> --answer allow --shown "<request>"
+       hear --terminal <t> --answer deny [--shown "<request>"]
+       hear --terminal <t> --now
+       hear --terminal <t> --stop
+       hear --stdin ...  (the free texts come from standard input)
+  --terminal <t>   the agent's herdr-core terminal address (required)
+  --device <id>    the client's device id, written to the record (default -)
+  --typed          the words were typed; a typed /command is entered as a slash command
+  --interrupted    the last words the person heard of a reply they talked over
+  --unheard <n>    how many spoken lines were never played
+  --image <path>   a picture on this machine that goes with the message
+  --answer         answer a permission prompt; --shown is the request the person saw
+                   (required for allow)
+  --stdin          read words, interrupted, shown and image from standard input, one
+                   "<name><TAB><value>" line each; the other arguments stay fixed tokens
+  --now            make the program take a waiting message at once
+  --stop           stop the agent's current turn
+Prints one line: a status word, then detail. Exit 0 done, 2 wrong use, 3 could not do it.
+USAGE
+}
+usage() { helptext >&2; exit 2; }
+
+# only_ascii <text> <allowed characters for tr>: true when the text holds nothing else. A shell pattern like
+# [A-Za-z] can match accented letters in some locales, so the check is done in the C locale.
+only_ascii() { [ -z "$(printf %s\\n "$1" | LC_ALL=C tr -d "$2")" ]; }
+
+# cutc <n>: standard input cut to its first <n> UTF-8 characters, whatever the locale (in the C
+# locale, and in some shells, the usual length and cut count bytes). The cut never falls inside a
+# character: bytes 0x80-0xBF continue a character, every other byte starts one. Input that is not
+# valid UTF-8 is cut the same way and comes out unrepaired.
+cutc() {
+  LC_ALL=C awk -v n="$1" '
+    {
+      s = $0; m = length(s)
+      if (m > n) {
+        c = 0; i = 1
+        while (i <= m) {
+          b = substr(s, i, 1)
+          if (b < "\200" || b > "\277") { c++; if (c > n) break }
+          i++
+        }
+        if (i <= m) s = substr(s, 1, i - 1)
+      }
+      print s
+    }'
+}
+
+# ---- arguments -------------------------------------------------------------------------------
+T=; DEV=-; TYPED=0; INTR=; UNH=0; IMAGE=; ANS=; SHOWN=; HAVE_SHOWN=0; NOW=0; STOP=0
+WORDS=; HAVE_WORDS=0; STDIN=0; HAVE_INTR=0; HAVE_IMAGE=0
+TAB=$(printf '\t')
+while [ $# -gt 0 ]; do
+  case $1 in
+    --terminal)    [ $# -ge 2 ] || usage; T=$2; shift 2;;
+    --device)      [ $# -ge 2 ] || usage; DEV=$2; shift 2;;
+    --typed)       TYPED=1; shift;;
+    --interrupted) [ $# -ge 2 ] || usage; INTR=$2; HAVE_INTR=1; shift 2;;
+    --unheard)     [ $# -ge 2 ] || usage; UNH=$2; shift 2;;
+    --image)       [ $# -ge 2 ] || usage; IMAGE=$2; HAVE_IMAGE=1; shift 2;;
+    --answer)      [ $# -ge 2 ] || usage; ANS=$2; shift 2;;
+    --shown)       [ $# -ge 2 ] || usage; SHOWN=$2; HAVE_SHOWN=1; shift 2;;
+    --stdin)       STDIN=1; shift;;
+    --now)         NOW=1; shift;;
+    --stop)        STOP=1; shift;;
+    --help|-h)     helptext; exit 0;;
+    --)            shift; break;;
+    --[a-z]*)      case $1 in *' '*) break;; esac; echo "$PROG: unknown option $1" >&2; usage;;
+    *)             break;;
+  esac
+done
+for w in "$@"; do
+  if [ $HAVE_WORDS = 1 ]; then WORDS="$WORDS $w"; else WORDS=$w; HAVE_WORDS=1; fi
+done
+
+# --stdin: the free texts come from standard input, one line each: <name><TAB><value>. A value runs
+# to the end of its line. A field given here and as an argument, an unknown or repeated name, and a
+# line without a tab are wrong use.
+if [ $STDIN = 1 ]; then
+  got=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    got=1
+    case $line in *"$TAB"*) ;; *) die 2 "--stdin: every line is <name><TAB><value>";; esac
+    name=${line%%"$TAB"*}; value=${line#*"$TAB"}
+    case $name in
+      words)       [ $HAVE_WORDS = 0 ] || die 2 "--stdin: words given twice"; WORDS=$value; HAVE_WORDS=1;;
+      interrupted) [ $HAVE_INTR = 0 ] || die 2 "--stdin: interrupted given twice"; INTR=$value; HAVE_INTR=1;;
+      shown)       [ $HAVE_SHOWN = 0 ] || die 2 "--stdin: shown given twice"; SHOWN=$value; HAVE_SHOWN=1;;
+      image)       [ $HAVE_IMAGE = 0 ] || die 2 "--stdin: image given twice"; IMAGE=$value; HAVE_IMAGE=1;;
+      *)           die 2 "--stdin: unknown name";;
+    esac
+  done
+  [ $got = 1 ] || die 2 "--stdin: no input"
+fi
+
+# the terminal id, exactly as say checks it, and also never a leading '-' (hc would take it as an option)
+[ -n "$T" ] || die 2 "no terminal: pass --terminal <t>"
+case $T in
+  *[!A-Za-z0-9._-]*|.|..|-*) die 2 "bad terminal id '$T'";;
+esac
+only_ascii "$T" 'A-Za-z0-9._-' || die 2 "bad terminal id '$T'"
+case $DEV in ''|*[!A-Za-z0-9._-]*) die 2 "bad device id";; esac
+only_ascii "$DEV" 'A-Za-z0-9._-' || die 2 "bad device id"
+case $UNH in ''|*[!0-9]*) die 2 "bad --unheard '$UNH'";; esac
+[ ${#UNH} -le 4 ] || die 2 "bad --unheard '$UNH'"
+UNH=$((UNH + 0))
+
+MODES=0
+[ $HAVE_WORDS = 1 ] && MODES=$((MODES + 1))
+[ -n "$ANS" ] && MODES=$((MODES + 1))
+[ $NOW = 1 ] && MODES=$((MODES + 1))
+[ $STOP = 1 ] && MODES=$((MODES + 1))
+[ $MODES -ge 1 ] || die 2 "nothing to do: give words, --answer, --now or --stop"
+[ $MODES -le 1 ] || die 2 "give words, or one of --answer, --now, --stop; not several"
+if [ $HAVE_WORDS = 0 ]; then
+  [ $TYPED = 0 ] && [ -z "$INTR" ] && [ $UNH = 0 ] && [ -z "$IMAGE" ] && [ "$DEV" = - ] \
+    || die 2 "--typed, --interrupted, --unheard, --image and --device go with words only"
+fi
+if [ -z "$ANS" ]; then
+  [ $HAVE_SHOWN = 0 ] || die 2 "--shown goes with --answer"
+else
+  case $ANS in allow|deny) ;; *) die 2 "--answer takes allow or deny";; esac
+  # an Allow must name the request the person saw; a Deny is safe without it
+  [ "$ANS" != allow ] || [ $HAVE_SHOWN = 1 ] || die 2 "--answer allow needs --shown"
+fi
+
+# clean <text>: tabs, newlines and carriage returns become spaces, other control characters go,
+# the ends are trimmed
+clean() {
+  printf '%s' "$1" | LC_ALL=C tr '\t\n\r' '   ' | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' | LC_ALL=C sed 's/^ *//; s/ *$//'
+}
+
+if [ $HAVE_WORDS = 1 ]; then
+  WORDS=$(clean "$WORDS")
+  [ -n "$WORDS" ] || die 2 "nothing to say"
+  WORDS=$(printf '%s' "$WORDS" | cutc $MAXWORDS | LC_ALL=C sed 's/ *$//')
+  if [ -n "$IMAGE" ]; then
+    case $IMAGE in
+      *[!A-Za-z0-9._/@=,:+~\ -]*) die 2 "bad image path";;
+    esac
+    only_ascii "$IMAGE" 'A-Za-z0-9._/@=,:+~ -' || die 2 "bad image path"
+    [ ${#IMAGE} -le 500 ] || die 2 "bad image path"
+  fi
+  INTR=$(clean "$INTR" | tr '"' "'" | tr -s ' ' | cutc 300)
+fi
+
+# ---- config, programs, instruction -----------------------------------------------------------
+YES=$DEFAULT_YES
+if [ -r "$DATA/config" ]; then
+  v=$(sed -n 's/^YES=//p' "$DATA/config" | tail -n 1 | LC_ALL=C tr -cd "A-Za-z0-9 '\200-\377-" | tr -s ' ' | sed 's/^ *//; s/ *$//' | cutc 40 | sed 's/ *$//')
+  [ -z "$v" ] || YES=$v
+fi
+PAUSE=${HERDR_VOICE_PAUSE:-0.6}
+case $PAUSE in ''|*[!0-9.]*) PAUSE=0.6;; esac
+pause() { [ "$PAUSE" = 0 ] && return 0; sleep "$PAUSE" 2>/dev/null || sleep 1; }
+
+command -v hc >/dev/null 2>&1 || fail "hc (herdr-core) was not found"
+
+# the status of the terminal: SK is obj, str or none; APP, STATE, KIND, MSG are those of the status object.
+# A small JSON reader: strings are skipped with their escapes, depth is counted, and only the
+# "status" key of the top-level object counts, so text inside "argv" or any other field cannot fool it.
+status_read() {
+  raw=$(hc get --json "$T" 2>/dev/null) || fail "cannot read the status of $T"
+  parsed=$(printf '%s\n' "$raw" | LC_ALL=C awk '
+    function hex(h,   i, v, c) {
+      v = 0
+      for (i = 1; i <= 4; i++) {
+        c = index("0123456789abcdef", tolower(substr(h, i, 1)))
+        if (c == 0) return -1
+        v = v * 16 + c - 1
+      }
+      return v
+    }
+    function utf8(v) {
+      if (v < 128) return sprintf("%c", v)
+      if (v < 2048) return sprintf("%c%c", 192 + int(v / 64), 128 + v % 64)
+      if (v < 65536) return sprintf("%c%c%c", 224 + int(v / 4096), 128 + int(v / 64) % 64, 128 + v % 64)
+      return sprintf("%c%c%c%c", 240 + int(v / 262144), 128 + int(v / 4096) % 64, 128 + int(v / 64) % 64, 128 + v % 64)
+    }
+    function unesc(x,   o, k, m, c, d, v, w) {
+      o = ""; k = 1; m = length(x)
+      while (k <= m) {
+        c = substr(x, k, 1)
+        if (c == "\\") {
+          d = substr(x, k + 1, 1)
+          if (d == "n" || d == "t" || d == "r" || d == "b" || d == "f") { o = o " "; k += 2 }
+          else if (d == "u") {
+            v = hex(substr(x, k + 2, 4))
+            if (v >= 32 && v < 127) o = o sprintf("%c", v)
+            else if (v >= 0 && v < 32) o = o " "
+            else if (v >= 55296 && v < 56320 && substr(x, k + 6, 2) == "\\u" && (w = hex(substr(x, k + 8, 4))) >= 56320 && w < 57344) {
+              # a surrogate pair is one character above U+FFFF
+              o = o utf8(65536 + (v - 55296) * 1024 + (w - 56320)); k += 6
+            }
+            else if (v >= 128 && (v < 55296 || v >= 57344)) o = o utf8(v)
+            else o = o substr(x, k, 6)
+            k += 6
+          } else { o = o d; k += 2 }
+        } else { o = o c; k++ }
+      }
+      return o
+    }
+    { s = s $0 " " }
+    END {
+      n = length(s); i = 1; depth = 0; ins = 0; done = 0; sk = "none"
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == "\"") {
+          j = i + 1
+          while (j <= n) {
+            d = substr(s, j, 1)
+            if (d == "\\") j += 2
+            else if (d == "\"") break
+            else j++
+          }
+          raw = substr(s, i + 1, j - i - 1); i = j + 1
+          k = i
+          while (k <= n && substr(s, k, 1) == " ") k++
+          if (substr(s, k, 1) == ":") { key[depth] = raw; i = k + 1; continue }
+          if (depth == 1 && key[1] == "status" && !done) { sk = "str"; done = 1 }
+          else if (depth == 2 && ins) {
+            if (key[2] == "app") app = unesc(raw)
+            else if (key[2] == "state") state = unesc(raw)
+            else if (key[2] == "kind") kind = unesc(raw)
+            else if (key[2] == "msg") msg = unesc(raw)
+          }
+          continue
+        }
+        if (c == "{" || c == "[") {
+          depth++
+          if (c == "{" && depth == 2 && key[1] == "status" && !done) { ins = 1; sk = "obj"; done = 1 }
+          i++; continue
+        }
+        if (c == "}" || c == "]") { if (depth == 2) ins = 0; depth--; i++; continue }
+        if (depth == 1 && key[1] == "status" && !done && c != " " && c != ",") { done = 1 }
+        i++
+      }
+      print sk; print app; print state; print kind; print msg
+    }')
+  SK=$(printf '%s\n' "$parsed" | sed -n 1p)
+  APP=$(printf '%s\n' "$parsed" | sed -n 2p)
+  STATE=$(printf '%s\n' "$parsed" | sed -n 3p)
+  KIND=$(printf '%s\n' "$parsed" | sed -n 4p)
+  MSG=$(printf '%s\n' "$parsed" | sed -n '5,$p')
+  [ "$SK" = obj ] && [ -n "$APP" ] || { SK=none; APP=; }
+}
+
+# the program description for $APP: PFILE is empty when there is none
+load_program() {
+  PFILE=
+  case $APP in ''|*[!A-Za-z0-9._-]*|.*) return 0;; esac
+  [ -r "$DATA/programs/$APP" ] && PFILE=$DATA/programs/$APP
+  return 0
+}
+# pkeys <key>: the key sequence the description gives, empty when absent or not valid
+pkeys() {
+  [ -n "$PFILE" ] || return 0
+  v=$(sed -n "s/^$1=//p" "$PFILE" | tail -n 1 | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  n=0
+  for k in $v; do
+    case $k in ''|*[!A-Za-z0-9+_-]*|-*) return 0;; esac
+    n=$((n + 1))
+  done
+  [ $n -le 8 ] || return 0
+  printf '%s' "$v"
+}
+# pvalue <key>: a plain word from the description
+pvalue() {
+  [ -n "$PFILE" ] || return 0
+  sed -n "s/^$1=//p" "$PFILE" | tail -n 1 | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+# press <keys...>: hc keys, failing the whole run when hc fails
+press() {
+  r=$(hc keys --json "$T" "$@" 2>&1) || fail "could not press keys in $T: $(printf '%s' "$r" | head -n 1 | cutc 200)"
+}
+
+# request_of <text>: a permission request in one comparable form. The request on screen and the
+# one the person was shown both go through here and nowhere else, so they are compared like for
+# like: every control character is a space, runs of spaces are one, the ends are trimmed. Bytes
+# above ASCII are left alone.
+request_of() {
+  printf '%s' "$1" | LC_ALL=C tr '\001-\037\177' '[ *]' | LC_ALL=C sed 's/^[[:space:]]*[Aa][Pp][Pp][Rr][Oo][Vv][Ee][[:space:]][[:space:]]*//' \
+    | LC_ALL=C tr -s ' ' | LC_ALL=C sed 's/^ *//; s/ *$//'
+}
+
+# the record: the person's own words, through say, so there is one writer
+record_me() {
+  HERDR_VOICE_DIR=$DATA
+  export HERDR_VOICE_DIR
+  "$DATA/say" --me --terminal "$T" --device "$DEV" -- "$1" >/dev/null 2>&1 \
+    || echo "$PROG: warning: the words could not be written to the record" >&2
+}
+marker="$DATA/threads/$T.primed"
+
+blocked_reason() {
+  k=$(printf '%s' "$KIND" | tr 'A-Z' 'a-z' | LC_ALL=C tr -cd 'a-z0-9-')
+  if [ -n "$k" ]; then printf 'blocked-%s' "$k"; else printf 'blocked'; fi
+}
+
+# ---- --answer, --now, --stop -----------------------------------------------------------------
+if [ -n "$ANS" ]; then
+  status_read
+  [ $SK = obj ] || { out "not-answered no-agent"; exit 0; }
+  if [ "$STATE" != blocked ] || [ "$KIND" != permission ]; then out "not-answered not-blocked"; exit 0; fi
+  load_program
+  [ -n "$PFILE" ] || { out "not-answered no-program"; exit 0; }
+  keys=$(pkeys "$ANS")
+  [ -n "$keys" ] || { out "not-answered no-key"; exit 0; }
+  if [ $HAVE_SHOWN = 1 ]; then
+    cur=$(request_of "$MSG")
+    # the whole texts are compared; only the text printed back is shortened
+    if [ "$(request_of "$SHOWN")" != "$cur" ]; then out "changed $(printf '%s' "$cur" | cutc 400)"; exit 0; fi
+  fi
+  press $keys
+  out "answered $ANS"
+  exit 0
+fi
+
+if [ $NOW = 1 ]; then
+  status_read
+  [ $SK = obj ] || { out "not-now no-agent"; exit 0; }
+  load_program
+  [ -n "$PFILE" ] || { out "not-now no-program"; exit 0; }
+  keys=$(pkeys now)
+  [ -n "$keys" ] || { out "not-now no-key"; exit 0; }
+  [ "$STATE" = working ] || { out "not-now not-working"; exit 0; }
+  press $keys
+  out "now"
+  exit 0
+fi
+
+if [ $STOP = 1 ]; then
+  status_read
+  [ "$STATE" = working ] || { out "not-stopped not-working"; exit 0; }
+  i=1
+  while [ $i -le 5 ]; do
+    r=$(hc interrupt --json "$T" 2>&1) && o=$(printf '%s' "$r" | sed -n 's/.*"outcome"[[:space:]]*:[[:space:]]*"\([A-Za-z_-]*\)".*/\1/p' | head -n 1) || o=
+    if [ "$o" = stopped ]; then out "stopped presses=$i"; exit 0; fi
+    pause
+    status_read
+    if [ "$STATE" != working ]; then out "stopped presses=$i"; exit 0; fi
+    i=$((i + 1))
+  done
+  out "not-stopped still-working"
+  exit 3
+fi
+
+# ---- words -----------------------------------------------------------------------------------
+# a typed slash command
+SLASH=0
+if [ $TYPED = 1 ]; then
+  case $WORDS in
+    /*)
+      if [ ${#WORDS} -le 200 ] && printf '%s' "$WORDS" | LC_ALL=C grep -Eq '^/[A-Za-z][A-Za-z0-9_:-]*( [A-Za-z0-9_ .:@=,+/-]*)?$'; then
+        SLASH=1
+      else
+        out "not-sent bad-command"; exit 0
+      fi;;
+  esac
+fi
+
+if [ $SLASH = 1 ]; then
+  status_read
+  [ $SK = obj ] || { out "not-sent no-agent"; exit 0; }
+  [ "$STATE" != working ] || { out "not-sent busy"; exit 0; }
+  [ "$STATE" != blocked ] || { out "not-sent $(blocked_reason)"; exit 0; }
+  load_program
+  [ -n "$PFILE" ] || { out "not-sent no-program"; exit 0; }
+  [ "$(pvalue slash)" = keys ] || { out "not-sent no-slash"; exit 0; }
+  # one key per character; a space is the key "space"
+  set --
+  rest=$WORDS
+  while [ -n "$rest" ]; do
+    c=$(printf '%s' "$rest" | cut -c1)
+    rest=${rest#?}
+    if [ "$c" = " " ]; then set -- "$@" space; else set -- "$@" "$c"; fi
+  done
+  press "$@"
+  pause
+  press enter
+  record_me "$WORDS"
+  rm -f "${DATA:?}/threads/${T:?}.primed"
+  out "command"
+  exit 0
+fi
+
+# tidy spoken words: drop um, uh, er, erm; keep a word or short phrase said twice in a row once
+if [ $TYPED = 0 ]; then
+  WORDS=$(printf '%s\n' "$WORDS" | LC_ALL=C awk -v PUNCT='.,;:!?"(){}[]' '
+    function edge(x) {
+      while (x != "" && index(PUNCT, substr(x, 1, 1))) x = substr(x, 2)
+      while (x != "" && index(PUNCT, substr(x, length(x), 1))) x = substr(x, 1, length(x) - 1)
+      return tolower(x)
+    }
+    {
+      N = 0
+      for (i = 1; i <= NF; i++) {
+        c = edge($i)
+        if (c ~ /^(um+|uh+|er|erm)$/) continue
+        N++; w[N] = $i; nm[N] = c
+      }
+      for (n = 6; n >= 1; n--) {
+        i = 1
+        while (i + 2 * n - 1 <= N) {
+          same = 1
+          for (k = 0; k < n; k++) {
+            a = nm[i + k]
+            if (a == "" || a ~ /^([0-9]+|zero|oh|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)$/ || a != nm[i + n + k]) { same = 0; break }
+          }
+          if (same) {
+            for (k = i; k <= N - n; k++) { w[k] = w[k + n]; nm[k] = nm[k + n] }
+            N -= n
+          } else i++
+        }
+      }
+      o = ""
+      for (i = 1; i <= N; i++) o = (i == 1 ? w[i] : o " " w[i])
+      t = o; while (t != "" && (index(PUNCT " -", substr(t, 1, 1)))) t = substr(t, 2)
+      if (t == "") o = ""
+      print o
+    }')
+  [ -n "$WORDS" ] || { out "not-sent empty"; exit 0; }
+fi
+
+status_read
+[ $SK = obj ] || { out "not-sent no-agent"; exit 0; }
+DENIED=0
+if [ "$STATE" = blocked ]; then
+  if [ "$KIND" = permission ]; then
+    load_program
+    [ -n "$PFILE" ] || { out "not-sent no-program"; exit 0; }
+    keys=$(pkeys deny)
+    [ -n "$keys" ] || { out "not-sent no-key"; exit 0; }
+    press $keys
+    pause
+    DENIED=1
+    # another request may be on screen by now: the message would land in that prompt
+    status_read
+    if [ "$STATE" = blocked ]; then out "denied-not-sent $(blocked_reason)"; exit 0; fi
+  else
+    out "not-sent $(blocked_reason)"; exit 0
+  fi
+fi
+
+# the standing instruction, rendered, and its version
+[ -r "$DATA/instruction" ] || fail "no instruction file in $DATA"
+esc() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
+SAYP=$DATA/say
+if [ -n "${HOME:-}" ]; then
+  case $SAYP in "$HOME"/*) SAYP="~${SAYP#"$HOME"}";; esac
+fi
+INSTR=$(head -n 1 "$DATA/instruction" | sed -e "s|{say}|$(esc "$SAYP")|g" -e "s|{yes}|$(esc "$YES")|g")
+VER=$(printf '%s' "$INSTR" | cksum | awk '{print $1 "-" $2}')
+
+# the tag, with its notes in the order typed, interrupted, unheard
+parts=
+[ $TYPED = 1 ] && parts=typed
+if [ -n "$INTR" ]; then
+  n="interrupted after: \"…$INTR\""
+  if [ -n "$parts" ]; then parts="$parts; $n"; else parts=$n; fi
+fi
+if [ $UNH -gt 0 ]; then
+  if [ $UNH = 1 ]; then n="1 spoken line not heard"; else n="$UNH spoken lines not heard"; fi
+  if [ -n "$parts" ]; then parts="$parts; $n"; else parts=$n; fi
+fi
+if [ -n "$parts" ]; then MSG="[voice; $parts]"; else MSG="[voice]"; fi
+[ -z "$IMAGE" ] || MSG="$MSG [image: $IMAGE]"
+MSG="$MSG $WORDS"
+WITH=0
+if [ "$(cat "$marker" 2>/dev/null)" != "$VER" ]; then MSG="$MSG  $INSTR"; WITH=1; fi
+
+r=$(hc send --json "$T" "$MSG" 2>&1) || fail "could not send to $T: $(printf '%s' "$r" | head -n 1 | cutc 200)"
+# recorded only once it is sent, so a message that failed and is tried again is not there twice
+record_me "$WORDS"
+if [ $WITH = 1 ]; then
+  mkdir -p "$DATA/threads" 2>/dev/null
+  printf '%s\n' "$VER" > "$marker.$$" && mv "$marker.$$" "$marker" || echo "$PROG: warning: could not mark the instruction as sent" >&2
+fi
+tok=sent
+[ $DENIED = 1 ] && tok=denied-sent
+if [ $WITH = 1 ]; then out "$tok instruction"; else out "$tok"; fi
+exit 0

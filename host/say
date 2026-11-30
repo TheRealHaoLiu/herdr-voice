@@ -1,0 +1,254 @@
+#!/bin/sh
+# say: the speak command of herdr-voice (see CONTRACT.md, "The agent's words" and "The record").
+#
+#   say "<words>"                                      an agent speaks; the thread is $HC_TERMINAL_ID
+#   say --show <file> "<words>"                        the same, with a picture or file shown to the person
+#   say --announce "<words>"                           the same, and read aloud whatever thread is open
+#   say --to <terminal id> "<words>"                   speak into another thread, on purpose
+#   say --me --terminal <id> --device <id> "<words>"   a client records the person's own words
+#   say --heard <seq> --terminal <id>                  a client: lines up to <seq> were heard
+#
+# Appends one line to threads/<terminal id>.tsv under a lock, then trims the record to the
+# newest KEEP lines and drops lines older than DAYS (config file, 0 = no limit).
+# KEEP=none keeps no count limit and lets --heard remove what has been heard.
+# With ECHO=1 in the config, a plain, --show, --announce or --to call prints its words back.
+# Data directory: $HERDR_VOICE_DIR if set, otherwise the directory this script lives in.
+# Exit status: 0 done, 2 wrong use, 3 could not do it.
+
+umask 077
+PROG=say
+DATA="${HERDR_VOICE_DIR:-$(cd "$(dirname "$0")" && pwd -P)}"
+MAXSHOW=10485760
+
+die() { code=$1; shift; echo "$PROG: $*" >&2; exit "$code"; }
+helptext() {
+  cat <<USAGE
+usage: say [--show <file>] [--announce] "<words>"
+       say --to <terminal id> [--announce] "<words>"
+       say --me --terminal <id> --device <id> "<words>"
+       say --heard <seq> --terminal <id>
+  --show <file>      show a picture or file to the person with the words (10 MB at most)
+  --announce         also read the words aloud, whatever thread is open (done, blocked, need the person)
+  --to <terminal id> speak into another thread; needs a terminal id of your own (\$HC_TERMINAL_ID)
+  --me               a client records the person's own words (needs --terminal, takes --device)
+  --heard <seq>      a client: lines up to <seq> were heard; removed only when KEEP=none
+The thread is \$HC_TERMINAL_ID unless --terminal is given.
+USAGE
+}
+usage() { helptext >&2; exit 2; }
+
+SHOW=; ME=0; TERM_ID=; DEVICE=; WORDS=; HAVE_WORDS=0; ANNOUNCE=0; TO=; HAVE_TO=0; HEARD=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --show)     [ $# -ge 2 ] || usage; SHOW=$2; shift 2;;
+    --me)       ME=1; shift;;
+    --announce) ANNOUNCE=1; shift;;
+    --to)       [ $# -ge 2 ] || usage; TO=$2; HAVE_TO=1; shift 2;;
+    --heard)    [ $# -ge 2 ] || usage; HEARD=$2; shift 2;;
+    --terminal) [ $# -ge 2 ] || usage; TERM_ID=$2; shift 2;;
+    --device)   [ $# -ge 2 ] || usage; DEVICE=$2; shift 2;;
+    --help|-h)  helptext; exit 0;;
+    --)         shift; break;;
+    --[a-z]*)   case $1 in *' '*) break;; esac; echo "$PROG: unknown option $1" >&2; usage;;
+    *)          break;;
+  esac
+done
+for w in "$@"; do
+  if [ $HAVE_WORDS = 1 ]; then WORDS="$WORDS $w"; else WORDS=$w; HAVE_WORDS=1; fi
+done
+
+[ -n "$TERM_ID" ] || TERM_ID=${HC_TERMINAL_ID:-}
+[ -n "$TERM_ID" ] || die 2 "no terminal id: run it inside an hc terminal (\$HC_TERMINAL_ID) or pass --terminal <id>"
+case $TERM_ID in
+  *[!A-Za-z0-9._-]*|.|..) die 2 "bad terminal id '$TERM_ID'";;
+esac
+FROM=-
+if [ -n "$HEARD" ]; then
+  case $HEARD in ''|*[!0-9]*) die 2 "bad seq '$HEARD'";; esac
+  [ $ME = 0 ] && [ $ANNOUNCE = 0 ] && [ $HAVE_TO = 0 ] && [ -z "$SHOW" ] && [ $HAVE_WORDS = 0 ] || die 2 "--heard goes alone, with --terminal"
+  WHO=heard
+elif [ $HAVE_TO = 1 ]; then
+  [ $ME = 0 ] || die 2 "--to does not go with --me"
+  [ -n "${HC_TERMINAL_ID:-}" ] || [ -n "$TERM_ID" ] || die 2 "--to needs a terminal id of your own"
+  case $TO in
+    ''|*[!A-Za-z0-9._-]*|.|..) die 2 "bad terminal id '$TO' for --to";;
+  esac
+  FROM=$TERM_ID; TERM_ID=$TO
+  [ -z "$DEVICE" ] || die 2 "--device only goes with --me"
+  if [ $ANNOUNCE = 1 ]; then WHO=announce; else WHO=agent; fi
+  DEVICE=$FROM
+elif [ $ME = 1 ]; then
+  [ $ANNOUNCE = 0 ] || die 2 "--announce does not go with --me"
+  [ -n "$DEVICE" ] || DEVICE=-
+  case $DEVICE in *[!A-Za-z0-9._-]*) die 2 "bad device id";; esac
+  WHO=me
+else
+  [ -z "$DEVICE" ] || die 2 "--device only goes with --me"
+  DEVICE=-
+  if [ $ANNOUNCE = 1 ]; then WHO=announce; else WHO=agent; fi
+fi
+# tabs, newlines and carriage returns inside the words become spaces, and other control characters
+# (escape sequences, bell, delete) are dropped; printable text and UTF-8 are kept
+WORDS=$(printf '%s' "$WORDS" | LC_ALL=C tr '\t\n\r' '   ' | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177')
+[ $WHO = heard ] || [ -n "$WORDS" ] || die 2 "nothing to say"
+
+# the config: KEEP=<n> (or none), DAYS=<n> (digits only, 0 = no limit) and ECHO=0|1
+KEEP=50; DAYS=7; NONE=0; ECHO=0
+if [ -r "$DATA/config" ]; then
+  v=$(sed -n -e 's/^KEEP=\([0-9][0-9]*\)[[:space:]]*$/\1/p' -e 's/^KEEP=none[[:space:]]*$/none/p' "$DATA/config" | tail -n 1)
+  if [ "$v" = none ]; then NONE=1; KEEP=0; elif [ -n "$v" ]; then KEEP=$v; fi
+  v=$(sed -n 's/^DAYS=\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$DATA/config" | tail -n 1); [ -z "$v" ] || DAYS=$v
+  v=$(sed -n 's/^ECHO=\([01]\)[[:space:]]*$/\1/p' "$DATA/config" | tail -n 1); [ -z "$v" ] || ECHO=$v
+fi
+
+if [ -n "$SHOW" ]; then
+  [ -f "$SHOW" ] && [ -r "$SHOW" ] || die 3 "cannot read $SHOW"
+  size=$(wc -c < "$SHOW" | tr -d ' ')
+  [ "$size" -le $MAXSHOW ] || die 3 "$SHOW is $size bytes; the limit is 10 MB"
+fi
+
+mkdir -p "$DATA/threads" || die 3 "cannot create $DATA/threads"
+chmod 700 "$DATA" "$DATA/threads" 2>/dev/null
+REC="$DATA/threads/$TERM_ID.tsv"
+SEQF="$DATA/threads/$TERM_ID.seq"
+LOCK="$DATA/threads/$TERM_ID.lock"
+TMP="$DATA/threads/$TERM_ID.tmp.$$"
+
+# The lock is a file made complete before it takes the name: the holder's pid is written to a
+# private file, which is then hard-linked to the lock name. ln fails when the name exists, so taking
+# the lock is one atomic step and a lock never exists without its pid. A holder that dies leaves a
+# lock whose pid is gone, which any waiter may break. A lock that is a directory (an older say, or
+# a person) is read the same way: its pid file, or no pid at all.
+HAVE_LOCK=0; BRKHELD=
+LOCKT="$LOCK.t.$$"; BRK="$LOCK.brk"; BRKT="$LOCK.bt.$$"
+cleanup() {
+  [ -z "$BRKHELD" ] || rm -f "$BRKHELD"
+  [ $HAVE_LOCK = 0 ] || rm -f "$LOCK"
+  rm -f "$LOCKT" "$BRKT" "$TMP" "$TMP.drop" "$TMP.k" "$SEQF.$$"
+}
+trap cleanup EXIT
+trap 'exit 3' INT TERM HUP
+echo $$ > "$LOCKT" || die 3 "cannot write in $DATA/threads"
+
+# lock_id: the holder's pid, "none" when there is no lock, "blank" when it names no usable pid
+lock_id() {
+  if [ -d "$LOCK" ]; then v=$(cat "$LOCK/pid" 2>/dev/null)
+  elif [ -e "$LOCK" ]; then v=$(cat "$LOCK" 2>/dev/null)
+  else printf none; return 0; fi
+  case $v in ''|*[!0-9]*|0*) printf blank;; *) printf %s "$v";; esac
+}
+# break_stale <id>: remove the lock that lock_id reported as <id> and found dead. Breakers are
+# serialised per dead holder: only the one that links the claim "$LOCK.brk.<id>" may remove, and it
+# looks at the lock again first. A lock that has been replaced meanwhile (its id differs) is left
+# alone, and the dead holder cannot take the name again, so the remove cannot hit a live lock. The
+# claim is a complete file as well; a claim whose owner is gone is removed so it cannot block for
+# ever. The one gap left: if a breaker itself dies mid-break and two waiters then remove its claim
+# in the same instant, both may take a claim for the same dead lock; that needs a crash inside a
+# few microseconds and two waiters at that very moment, and the cost is one lost record line.
+break_stale() {
+  c="$BRK.$1"
+  echo $$ > "$BRKT" 2>/dev/null || return 0
+  if ln "$BRKT" "$c" 2>/dev/null; then
+    BRKHELD=$c
+    if [ "$(lock_id)" = "$1" ]; then
+      if [ -d "$LOCK" ]; then rm -rf "${LOCK:?}"; else rm -f "$LOCK"; fi
+    fi
+    rm -f "$c"; BRKHELD=
+  else
+    o=$(cat "$c" 2>/dev/null)
+    case $o in
+      ''|*[!0-9]*|0*) rm -f "$c";;
+      *) kill -0 "$o" 2>/dev/null || rm -f "$c";;
+    esac
+  fi
+  rm -f "$BRKT"
+}
+fractional=1
+nap() { if [ $fractional = 1 ]; then sleep 0.02 2>/dev/null || { fractional=0; sleep 1; }; else sleep 1; fi; }
+deadline=$(( $(date +%s) + 30 )); spins=0; blank_since=
+while :; do
+  if [ ! -d "$LOCK" ] && ln "$LOCKT" "$LOCK" 2>/dev/null; then
+    # ln puts the link inside a directory of that name: that is not the lock
+    if [ -d "$LOCK" ]; then rm -f "$LOCK/${LOCKT##*/}"; else HAVE_LOCK=1; break; fi
+  fi
+  spins=$((spins + 1))
+  if [ $((spins % 10)) = 0 ]; then
+    now=$(date +%s)
+    id=$(lock_id)
+    case $id in
+      none) blank_since=;;
+      # a lock with no pid is half-made by an older say; a live one fills it in at once, so one
+      # that stays empty for 3 seconds is dead
+      blank) [ -n "$blank_since" ] || blank_since=$now
+             [ $((now - blank_since)) -lt 3 ] || break_stale blank;;
+      *) blank_since=; kill -0 "$id" 2>/dev/null || break_stale "$id";;
+    esac
+    [ "$now" -le "$deadline" ] || die 3 "could not lock the record for $TERM_ID"
+  fi
+  nap
+done
+
+# next seq: above the counter file and above the last line of the record
+last=0
+[ -s "$SEQF" ] && last=$(sed -n '1s/^\([0-9][0-9]*\).*/\1/p' "$SEQF"); case $last in ''|*[!0-9]*) last=0;; esac
+if [ -s "$REC" ]; then
+  l=$(tail -n 1 "$REC" | cut -f1); case $l in ''|*[!0-9]*) l=0;; esac
+  [ "$l" -le "$last" ] || last=$l
+fi
+SEQ=$((last + 1))
+NOW=$(date +%s)
+
+if [ $WHO = heard ]; then
+  # only with KEEP=none: remove what has been heard (every line up to <seq>), with its attached files;
+  # seq goes on counting from the counter file
+  if [ $NONE = 1 ] && [ -s "$REC" ]; then
+    awk -F '\t' -v h="$HEARD" -v drop="$TMP.drop" '
+      $1 + 0 <= h + 0 { if ($5 != "-" && $5 != "") print $5 > drop; next }
+      { print }' "$REC" > "$TMP" || die 3 "cannot write the record"
+    echo "$last" > "$SEQF.$$" && mv "$SEQF.$$" "$SEQF"
+    mv "$TMP" "$REC" || die 3 "cannot replace the record"
+    if [ -f "$TMP.drop" ]; then
+      while IFS= read -r f; do
+        case $f in "$DATA/files/$TERM_ID/"*) rm -f "$f";; esac
+      done < "$TMP.drop"
+    fi
+  fi
+  exit 0
+fi
+
+ATT=-
+if [ -n "$SHOW" ]; then
+  base=$(basename "$SHOW" | tr -d '\n' | tr -c 'A-Za-z0-9._-' '_' | cut -c1-80)
+  FDIR="$DATA/files/$TERM_ID"
+  mkdir -p "$FDIR" || die 3 "cannot create $FDIR"
+  chmod 700 "$DATA/files" "$FDIR" 2>/dev/null
+  ATT="$FDIR/$SEQ-$base"
+  cp "$SHOW" "$ATT" || { rm -f "$ATT"; die 3 "cannot copy $SHOW"; }
+  chmod 600 "$ATT" 2>/dev/null
+fi
+
+# the new record: what is kept of the old one, then the new line; replaced in one step
+{
+  if [ -s "$REC" ]; then
+    awk -F '\t' -v now="$NOW" -v days="$DAYS" -v drop="$TMP.drop" '
+      { if (days > 0 && $2 + 0 < now - days * 86400) { if ($5 != "-" && $5 != "") print $5 > drop } else print }' "$REC"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$SEQ" "$NOW" "$WHO" "$DEVICE" "$ATT" "$WORDS"
+} > "$TMP" || die 3 "cannot write the record"
+if [ "$KEEP" -gt 0 ]; then
+  n=$(wc -l < "$TMP" | tr -d ' ')
+  if [ "$n" -gt "$KEEP" ]; then
+    # attached files of the lines that fall off the front go with them
+    head -n $((n - KEEP)) "$TMP" | cut -f5 | grep -v '^-\{0,1\}$' >> "$TMP.drop" 2>/dev/null
+    tail -n "$KEEP" "$TMP" > "$TMP.k" && mv "$TMP.k" "$TMP"
+  fi
+fi
+echo "$SEQ" > "$SEQF.$$" && mv "$SEQF.$$" "$SEQF"
+mv "$TMP" "$REC" || die 3 "cannot replace the record"
+if [ -f "$TMP.drop" ]; then
+  while IFS= read -r f; do
+    case $f in "$DATA/files/$TERM_ID/"*) rm -f "$f";; esac
+  done < "$TMP.drop"
+fi
+[ $ECHO = 1 ] && [ $WHO != me ] && printf '%s\n' "$WORDS"
+exit 0
