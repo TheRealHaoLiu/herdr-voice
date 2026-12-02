@@ -95,10 +95,13 @@ Say the step's name, say what to do, then ask what they saw.
 ### The locked phone
 
 21. **Headset button.** In Settings, turn on Talk from the headset button. With the phone locked and a
-    headset on, a double press should start a recording through a call, and hanging up (one press during
+    headset on, a double press (next track) with nothing being read should start a recording through a call, and hanging up (one press during
     the call) sends it; a press in the two seconds after hanging up cancels it. Say a
     long sentence while the phone is locked: the lock screen should show this thread's name. With
     "One press starts a recording" off, one
     press alone, also while a line is read or while nothing is read or recorded, should do
-    nothing else: it must never start a recording or stop a reading. Three quick presses should move to the next
-    starred thread and say its name.
+    nothing else: it must never start a recording or stop a reading. While a line is read, a double press
+    should stop it and start a recording, as with nothing read (cancel it, and the line goes on), and a triple press should stop the reading and
+    drop the lines waiting; it starts no recording and the thread stays. A message sent to that thread afterwards should carry
+    a note of what was not heard. With nothing read, a triple press should move
+    to the next starred thread and say its name.

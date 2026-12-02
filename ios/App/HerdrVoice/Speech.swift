@@ -61,7 +61,7 @@ enum SpeechStub {
     static var raiseInStart = false
     /// Debug steps only: the microphone's engine refuses to open, with this text as the system's error; nil = it opens.
     static var openFails: String?
-    /// Debug steps only: the phone is taken to have no Chinese voice, to show what Settings says then.
+    /// Debug steps only: the phone is taken to have no Chinese voice, to show what the app does then (it logs it and leaves the voice unset).
     static var noChineseVoice = false
 }
 
@@ -454,21 +454,27 @@ struct SpeakPart {
 }
 
 /// The voice every line the app speaks is in. Each utterance is made by `utterance`, so a reply, a session's name at a
-/// press, a short confirmation and a sample in Settings all take their voice from the same place: the chosen English voice (else the
-/// phone's best), or for Chinese the chosen Chinese voice. Not tied to the main thread, so the voice can be loaded off it.
+/// press, a short confirmation and a sample in Settings all take their voice from the same place: English is left to the phone's
+/// own Read & Speak settings, Chinese is read with the chosen (else best installed) Chinese voice. Not tied to the main thread, so the voice can be loaded off it.
 enum SpeechVoice {
-    /// The English voice: the chosen one while it is installed, else the best `en-US` voice installed (a downloaded enhanced or
-    /// premium one when there is one). `chosen` nil = Automatic.
-    static func english(chosen: String?) -> AVSpeechSynthesisVoice? {
-        if let v = EnglishVoices.resolve(chosen: chosen, in: Speaker.installedVoices()), let voice = AVSpeechSynthesisVoice(identifier: v.id) { return voice }
-        return AVSpeechSynthesisVoice(language: "en-US")
+    /// The voice to read Chinese with: the chosen one while it is installed, else the best Mandarin voice installed (else
+    /// the best Chinese voice of any kind). Nil when the phone has no Chinese voice.
+    static func chineseVoice(chosen: String?) -> AVSpeechSynthesisVoice? {
+        guard let v = ChineseVoices.resolve(chosen: chosen, in: Speaker.installedVoices()) else { return nil }
+        return AVSpeechSynthesisVoice(identifier: v.id)
     }
 
-    /// An utterance of `text` in the voice for its language. `chineseId` is the chosen Chinese voice (nil = the best
-    /// Mandarin voice installed); `englishId` likewise for English (nil = Automatic).
-    static func utterance(_ text: String, language: SpeechLanguage, chineseId: String?, englishId: String?) -> AVSpeechUtterance {
+    /// An utterance of `text` in the voice for its language. English is left to iOS: no voice, no rate, pitch or volume of
+    /// ours, and the person's own Read & Speak settings asked for. Chinese has the chosen Chinese voice set directly
+    /// (`chineseId` nil = the best installed) and does not ask for the assistive settings.
+    static func utterance(_ text: String, language: SpeechLanguage, chineseId: String? = nil) -> AVSpeechUtterance {
         let u = AVSpeechUtterance(string: text)
-        u.voice = language == .chinese ? Speaker.chineseVoice(chosen: chineseId) : english(chosen: englishId)
+        if language == .chinese {
+            u.voice = chineseVoice(chosen: chineseId)
+        } else {
+            u.voice = nil
+            u.prefersAssistiveTechnologySettings = true
+        }
         return u
     }
 
@@ -486,7 +492,7 @@ enum SpeechVoice {
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { warming = false }
         DispatchQueue.global(qos: .utility).async {
             let began = Date()
-            let u = utterance("Ready.", language: .english, chineseId: nil, englishId: Store.englishVoiceId)
+            let u = utterance("Ready.", language: .english)
             u.volume = 0
             let name = u.voice.map { "\($0.name) (quality \($0.quality.rawValue))" } ?? "none"
             let synth = AVSpeechSynthesizer()
@@ -519,11 +525,11 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     private(set) var paused = false
     /// Called once when a line ends or is stopped.
     var finished: () -> Void = {}
-    /// The identifier of the Chinese voice the person chose (Settings); nil = the best Mandarin voice installed.
-    var chineseId: String?
-    /// The identifier of the English voice the person chose (Settings); nil = Automatic, the best `en-US` voice installed.
-    var englishId: String?
     private let sampleSynth = AVSpeechSynthesizer()
+    /// The identifier of the Chinese voice the person chose (Voices); nil = the best Mandarin voice installed.
+    var chineseId: String?
+    /// Whether the line "speaking with the iPhone's setting" has been logged in this run.
+    private static var loggedPhoneSetting = false
     var log: (String) -> Void = { _ in }
 
     override init() { super.init(); synth.delegate = self }
@@ -533,20 +539,28 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         return AVSpeechSynthesisVoice.speechVoices().filter { !(SpeechStub.noChineseVoice && $0.language.hasPrefix("zh")) }.map { VoiceOption(id: $0.identifier, name: $0.name, language: $0.language, quality: $0.quality.rawValue) }
     }
 
-    /// The voice to read Chinese with: the chosen one while it is installed, else the best Mandarin voice installed.
-    nonisolated static func chineseVoice(chosen: String?) -> AVSpeechSynthesisVoice? {
-        guard let v = ChineseVoices.resolve(chosen: chosen, in: installedVoices()) else { return nil }
-        return AVSpeechSynthesisVoice(identifier: v.id)
-    }
-
-    /// Plays a short sample in one voice (Settings), replacing any sample still playing.
+    /// Plays a short Chinese sample in one voice (Voices), replacing any sample still playing.
     func playSample(_ v: VoiceOption) {
-        let isEnglish = EnglishVoices.isEnglish(v.language)
-        let text = isEnglish ? EnglishVoices.sample : ChineseVoices.sample(language: v.language)
         log("sample: \(v.name) (\(v.kind), \(v.qualityName)) \(v.id)")
         if SpeechStub.on { return }   // the simulator's voice never finishes; the phone plays it
         sampleSynth.stopSpeaking(at: .immediate)
-        sampleSynth.speak(SpeechVoice.utterance(text, language: isEnglish ? .english : .chinese, chineseId: v.id, englishId: v.id))
+        sampleSynth.speak(SpeechVoice.utterance(ChineseVoices.sample(language: v.language), language: .chinese, chineseId: v.id))
+    }
+
+    /// Plays the English sample the way every English line is read (the phone's own setting), replacing any sample still playing.
+    func playEnglishSample() {
+        noteIPhoneSetting()
+        log("sample: English, in the iPhone's setting")
+        if SpeechStub.on { return }
+        sampleSynth.stopSpeaking(at: .immediate)
+        sampleSynth.speak(SpeechVoice.utterance(EnglishVoices.sample, language: .english))
+    }
+
+    /// Logs once per app run that English is left to iOS.
+    private func noteIPhoneSetting() {
+        guard !Speaker.loggedPhoneSetting else { return }
+        Speaker.loggedPhoneSetting = true
+        log("speaking with the iPhone's setting (voice left to iOS)")
     }
 
     /// Which stretch of the line is being read (from 1), 0 when nothing is.
@@ -572,9 +586,11 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     private func start(_ i: Int) {
         index = i
         let part = parts[i]
-        let u = SpeechVoice.utterance(part.text, language: part.language, chineseId: chineseId, englishId: englishId)
+        let u = SpeechVoice.utterance(part.text, language: part.language, chineseId: chineseId)
+        if part.language == .english { noteIPhoneSetting() }
         let code = part.language == .chinese ? (u.voice?.language ?? "none") : "en"
         log("speak stretch \(i + 1)/\(parts.count) language=\(part.language.rawValue) voice=\(code) text=\"\(part.text.prefix(60))\"")
+        if part.language == .chinese { log("speak: Chinese voice \(u.voice?.name ?? "none") \(u.voice?.identifier ?? "")") }
         if part.language == .chinese && u.voice == nil { log("speak: this phone has no Chinese voice") }
         utterance = u
         if SpeechStub.on {

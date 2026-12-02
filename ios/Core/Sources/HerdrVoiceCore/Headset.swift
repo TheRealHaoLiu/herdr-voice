@@ -11,7 +11,8 @@ import Foundation
 /// Accessories also send play and pause by themselves (a headset connected to two devices when it changes device or loses one,
 /// a car when its own voice assistant starts or ends), and the app cannot tell those from a press: so none of the three does
 /// anything, except cancel a message waiting out its two seconds. Only the double press (next track), which no accessory
-/// sends by itself, starts a recording. A recording in the call way is sent by hanging up, which is not a remote command.
+/// sends by itself, starts a recording, also while a line is read (the line is paused by the recording, as everywhere), and the triple
+/// press (previous track) while a line is read silences the reading. A recording in the call way is sent by hanging up, which is not a remote command.
 /// The setting "one press starts a recording" (`onePressStarts`) changes that for the person who has no accessory sending
 /// play and pause by itself: then one press starts a recording, and the next press sends one the screen began.
 public enum HeadsetCommand: String, Sendable, Equatable, CaseIterable {
@@ -39,6 +40,8 @@ public enum HeadsetAction: String, Sendable, Equatable {
     case start, send, cancel, nothing
     /// Make the next favourite thread the speaking thread.
     case moveNext
+    /// The line being read stops and everything waiting in the speaking thread is dropped, as the tap on the line does.
+    case silence
 }
 
 public struct HeadsetDecision: Sendable, Equatable {
@@ -57,7 +60,7 @@ public struct HeadsetButtonRules: Sendable {
     /// | command                 | idle      | reading   | recording                            | busy    | holding |
     /// | play / pause / toggle   | nothing   | nothing   | nothing                              | nothing | cancel  |
     /// | next track (double)     | start     | start     | cancel (nothing in the call way)     | nothing | cancel  |
-    /// | previous track (triple) | moveNext  | moveNext  | nothing                              | nothing | cancel  |
+    /// | previous track (triple) | moveNext  | silence   | nothing                              | nothing | cancel  |
     ///
     /// With `onePressStarts` the first row becomes (the other rows stay as they are):
     ///
@@ -74,7 +77,8 @@ public struct HeadsetButtonRules: Sendable {
         case .previousTrack:
             // the triple press: moves to the next starred thread; nothing is moved while recording or busy
             switch activity {
-            case .idle, .reading: return .init(action: .moveNext, reason: "three presses (previous track) move to the next starred thread")
+            case .idle: return .init(action: .moveNext, reason: "three presses (previous track) move to the next starred thread")
+            case .reading: return .init(action: .silence, reason: "three presses (previous track) while a line is read: the reading stops and what waits is dropped")
             default: return .init(action: .nothing, reason: "previous track does nothing now")
             }
         case .nextTrack:

@@ -158,10 +158,10 @@ enum DebugScript {
             case "announcements": model.announcements = p[1] == "on"
             case "untilstretch": await wait("stretch \(p[1]) to start") { model.speakingStretch >= (Int(p[1]) ?? 1) }
             case "chinese": model.chineseVoiceId = p[1].isEmpty ? nil : p[1]   // chinese|<voice identifier>: chooses that voice ("" = back to the start choice)
-            case "english": model.englishVoiceId = p[1].isEmpty ? nil : p[1]   // english|<voice identifier>: chooses that voice ("" = back to Automatic)
-            case "englishvoices": for v in EnglishVoices.list(Speaker.installedVoices()) { hvLog("english voice: \(v.name) | \(v.kind) | \(v.qualityName) | \(v.id)") }; hvLog("english voice in use: \(model.effectiveEnglishVoice.map { "\($0.name) \($0.id)" } ?? "none")")
+            case "english": hvLog("english: always follows the iPhone setting; nothing to choose")   // english|<anything>: a no-op, kept so older step files still run
+            case "englishvoices": for v in EnglishVoices.list(Speaker.installedVoices()) { hvLog("english voice: \(v.name) | \(v.kind) | \(v.qualityName) | \(v.id)") }; hvLog("english voice in use: the iPhone setting (voice left to iOS)")
             case "chinesevoices": for v in ChineseVoices.list(Speaker.installedVoices()) { hvLog("chinese voice: \(v.name) | \(v.kind) | \(v.qualityName) | \(v.id)") }; hvLog("chinese voice in use: \(model.effectiveChineseVoice.map { "\($0.name) \($0.id)" } ?? "none")")
-            case "playsample": if let v = (ChineseVoices.list(Speaker.installedVoices()) + EnglishVoices.list(Speaker.installedVoices())).first(where: { $0.id == p[1] }) { model.playSample(v) }
+            case "playsample": if p[1] == "english" { model.playEnglishSample() } else if let v = ChineseVoices.list(Speaker.installedVoices()).first(where: { $0.id == p[1] }) { model.playSample(v) }   // playsample|english, or playsample|<Chinese voice identifier>
             case "playsample-chinese-only": if let v = ChineseVoices.list(Speaker.installedVoices()).first(where: { $0.id == p[1] }) { model.playSample(v) }
             case "nochinese": SpeechStub.noChineseVoice = p[1] == "on"; model.objectWillChange.send()   // pretend the phone has no Chinese voice
             case "wordsecs": SpeechStub.wordSeconds = Double(p[1]) ?? 0.18   // how long the stub voice takes per word
@@ -230,7 +230,7 @@ enum DebugScript {
             case "micengine": model.debugMicEngine(fail: p[1] == "ok" ? nil : (p.count > 2 ? p[2] : "refused by a debug step"))   // micengine|ok  or  micengine|fail|<the system's error>
             case "callstub": model.debugCall(mode: p[1])   // callstub|ok|refuse|noAudio|endsByItself: how the stand-in call framework behaves
             case "hangup": model.debugHangUp()             // the person presses the headset's button during a call
-            case "button":   // button|play|pause|toggle|next|previous: a headset command (next, the double press, is the one that starts a recording), through the same function a real press reaches
+            case "button":   // button|play|pause|toggle|next|previous: a headset command (next, the double press, is the one that starts a recording, or skips the line being read), through the same function a real press reaches
                 let kind: HeadsetCommand = ["play": .play, "pause": .pause, "toggle": .toggle, "next": .nextTrack, "previous": .previousTrack][p[1]] ?? .toggle
                 model.headsetCommand(kind)
             case "interrupt": model.debugInterrupt()

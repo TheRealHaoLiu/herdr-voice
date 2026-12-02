@@ -1,5 +1,5 @@
 // The headset button: the phone's remote commands and now-playing information, and the spoken part of the sounds.
-// What a command means (a double press starts, a triple press moves, one press does nothing but cancel a message waiting to be sent; a recording is sent by hanging up the call) is `HeadsetButtonRules` in Core; what the sounds are is `Tones` and `HeadsetCues` in Core. This file
+// What a command means (a double press starts, or skips the line being read; a triple press moves, or silences the line being read; one press does nothing but cancel a message waiting to be sent; a recording is sent by hanging up the call) is `HeadsetButtonRules` in Core; what the sounds are is `Tones` and `HeadsetCues` in Core. This file
 // only connects them to the phone.
 //
 // What this relies on (Apple's documentation, MediaPlayer): an app receives the headset's play, pause, toggle,
@@ -38,7 +38,7 @@ final class HeadsetButton {
         add(center.pauseCommand, .pause)
         add(center.togglePlayPauseCommand, .toggle)
         add(center.nextTrackCommand, .nextTrack)
-        add(center.previousTrackCommand, .previousTrack)   // the triple press: moves to the next starred thread
+        add(center.previousTrackCommand, .previousTrack)   // the triple press: moves to the next starred thread (silences the reading while a line is read)
         center.stopCommand.isEnabled = false
         center.seekForwardCommand.isEnabled = false
         center.seekBackwardCommand.isEnabled = false
@@ -107,7 +107,7 @@ final class CueVoice: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Says the words; `finished` runs once when they are over (or could not be said), never twice.
     func say(_ words: String, finished: @escaping () -> Void = {}) {
-        let u = SpeechVoice.utterance(words, language: .english, chineseId: nil, englishId: Store.englishVoiceId)
+        let u = SpeechVoice.utterance(words, language: .english)
         log("headset: says \"\(words)\" (voice quality \(u.voice.map { String($0.quality.rawValue) } ?? "none"))")
         token += 1
         let mine = token

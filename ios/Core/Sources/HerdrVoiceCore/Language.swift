@@ -107,6 +107,19 @@ public enum EnglishVoices {
         return automatic(all)
     }
 
+    /// The stored English choice that means "iPhone setting": read English the way the phone's own Read & Speak settings
+    /// say. It is kept in the same setting as a voice identifier, so it must never equal one (real ones look like
+    /// `com.apple.voice...`; this one has no such prefix and is not a reverse-domain name).
+    public static let systemChoice = "hv-iphone-setting"
+
+    /// Whether a stored English choice means "iPhone setting".
+    public static func isSystemChoice(_ chosen: String?) -> Bool { chosen == systemChoice }
+
+    /// Whether an utterance in `language` follows the phone's own speech settings: English always does, whatever
+    /// English choice an older version stored; Chinese never does (it is read with the chosen or best installed Chinese
+    /// voice, `ChineseVoices.resolve`).
+    public static func alwaysFollowsPhoneSettings(language: SpeechLanguage) -> Bool { language == .english }
+
     /// A short sample.
     public static let sample = "Hello, this is how I will read your replies."
 }

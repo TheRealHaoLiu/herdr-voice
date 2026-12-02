@@ -276,19 +276,11 @@ final class AppModel: ObservableObject {
     var muted: Bool { rules.muted }
 
     // Settings
-    @Published var listMode = Store.listMode { didSet { Store.listMode = listMode } }
-    /// The phone's voice for Chinese in a line.
+    /// The phone's voice for Chinese in a line (nil = the best Mandarin voice installed).
     @Published var chineseVoiceId: String? = Store.chineseVoiceId { didSet { Store.chineseVoiceId = chineseVoiceId; speaker.chineseId = chineseVoiceId } }
     /// The voice that reads Chinese now: the chosen one while it is installed, else the best Mandarin voice installed.
     var effectiveChineseVoice: VoiceOption? { ChineseVoices.resolve(chosen: chineseVoiceId, in: Speaker.installedVoices()) }
-    /// The phone's voice for English in a line (nil = Automatic: the best `en-US` voice installed).
-    @Published var englishVoiceId: String? = Store.englishVoiceId { didSet { Store.englishVoiceId = englishVoiceId; speaker.englishId = englishVoiceId } }
-    /// The voice that reads English now: the chosen one while it is installed, else the best `en-US` voice installed.
-    var effectiveEnglishVoice: VoiceOption? { EnglishVoices.resolve(chosen: englishVoiceId, in: Speaker.installedVoices()) }
-    /// The voice Automatic means right now.
-    var automaticEnglishVoice: VoiceOption? { EnglishVoices.automatic(Speaker.installedVoices()) }
-    /// The chosen English voice if it is still installed, else nil (the screen then shows Automatic).
-    var chosenEnglishVoice: VoiceOption? { englishVoiceId.flatMap { id in EnglishVoices.list(Speaker.installedVoices()).first { $0.id == id } } }
+    @Published var listMode = Store.listMode { didSet { Store.listMode = listMode } }
     @Published var deviceName = Store.deviceName { didSet { Store.deviceName = deviceName } }
     /// The Hierarchy view's folded nodes (C4).
     @Published private(set) var folded = Store.folded
@@ -425,6 +417,18 @@ final class AppModel: ObservableObject {
     private var readingOff: Task<Void, Never>?
     private var holdPending = false
     private var lockWanted = false
+    /// The line a recording paused, with how far it had been heard at that moment (`pauseForTalking`); nil when the recording began
+    /// with nothing being read. When the recording ends, `TalkOverRule` decides what becomes of it (`endTalkOver`).
+    private struct PausedReply { var item: SpeechQueue.Item; var terminal: String; var line: PlayingLine }
+    private var talkOver: PausedReply?
+    /// What a headset silence cut or dropped, per thread, until the next message to that thread (Core, `SilencedReplies`).
+    private var silenced = SilencedReplies()
+    /// How a recording that was asked for ended before its recorder was up (a release, a Cancel); read when the recorder answers.
+    private var endedBeforeStart: TalkOverEnding?
+    /// A long silence (or the cap) ended the headset button's recording with nothing said: its drop is a skip, not a cancel.
+    private var silenceEndedWithNothing = false
+    /// The recording that just ended skipped the paused line: the headset's tone for it comes without words.
+    private var skippedLine = false
     /// The headset's move says the new speaking thread's name first: nothing is read until it is said.
     private var holdReading = false
     /// Counts the headset's moves: only the latest move lets the lines be read (an earlier one that ends late changes nothing).
@@ -503,9 +507,12 @@ final class AppModel: ObservableObject {
         liveActivity.log = { hvLog($0) }
         Notifier.shared.install { [weak self] id in self?.openFromOutside(id) }
         ActivityBridge.handler = { [weak self] in self?.activityAction($0) }
-        speaker.chineseId = chineseVoiceId
-        speaker.englishId = englishVoiceId
         speaker.log = { hvLog($0) }
+        speaker.chineseId = chineseVoiceId
+        let english = EnglishVoices.list(Speaker.installedVoices())
+        let siri = english.filter { $0.id.lowercased().contains("siri") }
+        hvLog("voices offered by iOS: \(english.count) English, \(siri.count) with \"siri\" in the identifier")
+        for v in siri { hvLog("voice offered by iOS: \(v.name) | \(v.language) | \(v.qualityName)") }
         speaker.finished = { [weak self] in
             guard let self else { return }
             self.keepAlive.touch()
@@ -944,7 +951,7 @@ final class AppModel: ObservableObject {
     func close(_ id: String) {
         guard openThread == id else { return }
         openThread = nil
-        if recordingOrigin == .finger { cancelRecording() }   // only a recording the screen's own button began goes with the screen
+        if recordingOrigin == .finger { cancelRecording(ending: .leftThread) }   // only a recording the screen's own button began goes with the screen
         if Retention(keep: keep, days: days).keepsNone, let (mid, t) = thread(id) {
             // what the thread showed only because it was open is let go now
             let ls = lines(id)
@@ -1146,14 +1153,67 @@ final class AppModel: ObservableObject {
     /// line that was already heard adds no note about being cut off.
     private func takeInterruption(for id: String) -> Interruption? {
         var reading: PlayingLine?
-        if let p = speaker.progress, let item = playing, item.thread == id {
+        if let t = talkOver {
+            // a recording paused the line: what had been heard when it started, whatever the voice did afterwards
+            if t.item.thread == id { reading = t.line }
+            hvLog("talk over: the message is sent; the paused line is dropped thread=\(t.terminal) seq=\(t.item.seq)")
+        } else if let p = speaker.progress, let item = playing, item.thread == id {
             reading = PlayingLine(text: p.text, heardText: p.heardText, firstReading: !(meta[key(item.thread, item.seq)]?.replay ?? false))
         }
+        talkOver = nil
         let queued = speech.pending.filter { $0.thread == id }.count
-        let note = Interruption.forTalkingOver(playing: reading, queuedLines: queued)
+        let now = Interruption.forTalkingOver(playing: reading, queuedLines: queued)
         speech.stop(thread: id)
         stopSpeaking()
-        return note
+        let earlier = silenced.take(thread: id)
+        if let e = earlier { hvLog("send: the notes kept from a silence go with this message (\(e.heardTail == nil ? "no" : "a") cut line, \(e.unheardLines) not heard)") }
+        return Interruption.combine(earlier, now)
+    }
+
+    /// A recording is starting: the line being read pauses, and how far the person had heard it is kept now, so the note a sent
+    /// message carries is right whatever happens to the voice afterwards. Called at each pause of one recording (the headset's call
+    /// way pauses more than once): the line already kept stays kept.
+    private func pauseForTalking() {
+        if speaker.busy, let item = playing {
+            if talkOver?.item != item, let p = speaker.progress {
+                let m = meta[key(item.thread, item.seq)]
+                talkOver = PausedReply(item: item, terminal: m?.terminal ?? item.thread,
+                                       line: PlayingLine(text: p.text, heardText: p.heardText, firstReading: !(m?.replay ?? false)))
+                hvLog("talk over: a recording pauses the line thread=\(m?.terminal ?? item.thread) seq=\(item.seq)")
+            }
+        } else {
+            talkOver = nil   // nothing is being read: the recording pauses nothing
+        }
+        skippedLine = false
+        speaker.pause()
+    }
+
+    /// A recording has ended in a way other than a send (a send drops the line in `takeInterruption`): the line it paused resumes or
+    /// is skipped, as `TalkOverRule` says; this is the one place the app carries that out. With no line paused by the recording, the
+    /// voice is resumed as it always was (a no-op unless something paused it). The caller reads on with `pump()`. `why`: for the log,
+    /// when the ending's own name would say less.
+    @discardableResult
+    private func endTalkOver(_ ending: TalkOverEnding, why: String? = nil) -> TalkOverAnswer? {
+        let paused = talkOver
+        talkOver = nil
+        let answer = TalkOverRule.answer(ending, replyPaused: paused != nil)
+        guard let p = paused else { speaker.resume(); return nil }
+        let still = speaker.busy && playing == p.item   // the paused line is still the one the voice holds
+        switch answer {
+        case .skip?:
+            skippedLine = true
+            if still {
+                hvLog("skipped a line: thread=\(p.terminal) seq=\(p.item.seq) (\(why ?? ending.rawValue))")
+                stopSpeaking()   // it counted as heard when it began; what waits is read next
+            } else {
+                hvLog("talk over: \(why ?? ending.rawValue): the paused line had already stopped thread=\(p.terminal) seq=\(p.item.seq)")
+                speaker.resume()
+            }
+        default:
+            hvLog("talk over: \(why ?? ending.rawValue): the line \(still ? "resumes" : "had already stopped") thread=\(p.terminal) seq=\(p.item.seq)")
+            speaker.resume()
+        }
+        return answer
     }
 
     // MARK: notices
@@ -1257,7 +1317,8 @@ final class AppModel: ObservableObject {
         hvLog("talk: recording ended without a finger: \(reason) (\(origin.rawValue), \(event.rawValue)); the recording is cancelled")
         showNotice("Recording stopped: \(reason). Nothing was sent.")
         if origin == .headset && headsetRunner.isActive { headsetRunner.send(.interrupted); return }
-        cancelRecording(cue: false)
+        let ending: TalkOverEnding = event == .noFinger ? .noFinger : (event == .systemInterruption ? .interrupted : .leftForeground)
+        cancelRecording(cue: false, ending: ending, why: reason)
     }
 
     /// The recorder lost the microphone in the middle of a recording and could not go on.
@@ -1267,7 +1328,7 @@ final class AppModel: ObservableObject {
         hvLog("talk: the recording was lost (\(why)); nothing is sent")
         showNotice("\(why) Nothing was sent.")
         if origin == .headset && headsetRunner.isActive { headsetRunner.send(.interrupted); return }
-        cancelRecording(cue: false)
+        cancelRecording(cue: false, ending: .interrupted, why: "the recording was lost")
     }
 
     /// The finger went down on the talk button.
@@ -1281,14 +1342,16 @@ final class AppModel: ObservableObject {
         }
         dismissNotice()
         holdPending = true
+        endedBeforeStart = nil
         keepAlive.touch()
-        speaker.pause() // talking pauses the voice
+        pauseForTalking() // talking pauses the voice
         switch microphoneState() {
         case .granted: beginRecording()
         case .undetermined:
             Task {
                 guard await AVAudioApplication.requestRecordPermission() else { denyMicrophone(); return }
-                guard holdPending else { speaker.resume(); return }
+                // the system's question took the moment: the line goes on, however the press ended meanwhile
+                guard holdPending else { endTalkOver(.couldNotStart, why: "ended while the system asked for the microphone"); endedBeforeStart = nil; return }
                 beginRecording()
             }
         default: denyMicrophone()
@@ -1296,7 +1359,7 @@ final class AppModel: ObservableObject {
     }
 
     private func denyMicrophone() {
-        holdPending = false; speaker.resume()
+        holdPending = false; endTalkOver(.couldNotStart, why: "no microphone access")
         recordingProblem = "Microphone access is off for Herdr Voice."
         flash("Microphone access is off for Herdr Voice (Settings, Privacy, Microphone).", seconds: 8)
     }
@@ -1310,7 +1373,8 @@ final class AppModel: ObservableObject {
         keepAlive.setRecording(true, onQueue: { try recorder.start() }) { [weak self] error in
             guard let self else { return }
             if let error {
-                self.holdPending = false; self.keepAlive.setRecording(false); self.speaker.resume()
+                self.holdPending = false; self.keepAlive.setRecording(false); self.endTalkOver(.couldNotStart, why: "the microphone could not be started")
+                self.endedBeforeStart = nil
                 self.recordingProblem = plain(error)
                 self.flash(plain(error))
                 // a plain sentence for the person (above); and, for the headset button, the third tone and the same sentence aloud
@@ -1320,9 +1384,12 @@ final class AppModel: ObservableObject {
                 else { self.recordingOrigin = .finger }
                 return
             }
-            guard self.holdPending else {   // let go before the recorder could start
-                _ = self.recorder.stop(then: self.keepAlive.queue); self.keepAlive.setRecording(false); self.speaker.resume(); self.pump()
-                if self.notice == nil { self.showNotice("Too short. Hold the button while you talk, or tap it to keep listening.") }
+            guard self.holdPending else {   // let go (or cancelled) before the recorder could start
+                _ = self.recorder.stop(then: self.keepAlive.queue); self.keepAlive.setRecording(false)
+                let ending = self.endedBeforeStart ?? .tooShort; self.endedBeforeStart = nil
+                let answer = self.endTalkOver(ending, why: "\(ending.rawValue) before the recorder was up"); self.pump()
+                if answer == .skip { self.showSkipped() }
+                else if self.notice == nil { self.showNotice("Too short. Hold the button while you talk, or tap it to keep listening.") }
                 return
             }
             self.phase = .recording(locked: self.lockWanted); self.liveWords = ""
@@ -1381,7 +1448,7 @@ final class AppModel: ObservableObject {
     }
 
     /// A message waiting its two seconds after a call: the thread it is for, and what became of it once its text was made.
-    private struct HeldVoice { var thread: String; var outcome: VoiceMessageOutcome?; var discarded = false }
+    private struct HeldVoice { var thread: String; var outcome: VoiceMessageOutcome?; var discarded = false; var heardFailed = false }
     private var heldVoice: HeldVoice?
 
     /// Release after a hold, or Send while locked.
@@ -1390,6 +1457,7 @@ final class AppModel: ObservableObject {
             if headsetRunner.flow.isRecording { headsetRunner.send(.sendPressed) }
             return
         }
+        if holdPending, phase == .idle { endedBeforeStart = .tooShort }   // let go before the recorder was up: too short to count
         holdPending = false
         guard case .recording = phase, let id = talkTarget else { return }
         let origin = recordingOrigin; recordingOrigin = .finger
@@ -1411,7 +1479,8 @@ final class AppModel: ObservableObject {
             let said = try? await LocalSpeech.shared.transcribeMessage(clip)
             phase = .idle; liveWords = ""
             guard let said, !said.isEmpty else {
-                finished(.nothingHeard, thread: id, byHeadset: byHeadset, mode: mode)
+                // nil: the model failed on it, which is not the same as hearing nothing (for a line it paused)
+                finished(.nothingHeard, thread: id, byHeadset: byHeadset, mode: mode, heardFailed: said == nil)
                 return
             }
             // The rules of "Saying yes" judge what was heard, and so does the phrase that stops the agent.
@@ -1422,39 +1491,51 @@ final class AppModel: ObservableObject {
     }
 
     /// A finished voice message has its outcome. While it is held (the two seconds after a call) it waits for the flow; else it is acted on now.
-    private func finished(_ outcome: VoiceMessageOutcome, thread id: String, byHeadset: Bool, mode: FinishMode) {
-        hvLog("voice: the message is \(outcome.logName)\(mode == .hold ? "; it waits for the two seconds" : (mode == .keep ? "; it is kept, not sent" : ""))")
+    private func finished(_ outcome: VoiceMessageOutcome, thread id: String, byHeadset: Bool, mode: FinishMode, heardFailed: Bool = false) {
+        hvLog("voice: the message is \(outcome.logName)\(heardFailed ? " (the speech model failed)" : "")\(mode == .hold ? "; it waits for the two seconds" : (mode == .keep ? "; it is kept, not sent" : ""))")
         if mode == .hold {
             if heldVoice?.discarded == true {
                 heldVoice = nil
                 hvLog("headset: the message was cancelled before its text was made; the text is thrown away")
-                speaker.resume(); pump()
+                endTalkOver(.cancelled, why: "a press in the two seconds"); pump()
             } else {
                 heldVoice?.outcome = outcome
+                heldVoice?.heardFailed = heardFailed
             }
             headsetRunner.send(.textReady)
             return
         }
-        Task { await act(outcome, thread: id, byHeadset: byHeadset, mode: mode) }
+        Task { await act(outcome, thread: id, byHeadset: byHeadset, mode: mode, heardFailed: heardFailed) }
     }
 
-    /// What becomes of a finished voice message: dropped with its notice, sent, kept as not sent, or the agent stopped.
-    private func act(_ outcome: VoiceMessageOutcome, thread id: String, byHeadset: Bool, mode: FinishMode) async {
+    /// What becomes of a finished voice message: dropped with its notice, sent, kept as not sent, or the agent stopped. A line the
+    /// recording paused resumes, is skipped (`endTalkOver`) or is dropped by the send (`takeInterruption`).
+    private func act(_ outcome: VoiceMessageOutcome, thread id: String, byHeadset: Bool, mode: FinishMode, heardFailed: Bool = false) async {
         switch outcome {
         case .tooShort:
-            speaker.resume(); pump()
+            if endTalkOver(.tooShort) == .skip {
+                pump(); showSkipped()
+                if byHeadset { headsetCue(.tooShort, words: false) }
+                break
+            }
+            pump()
             showNotice("Too short. Hold the button while you talk, or tap it to keep listening.")
             if byHeadset { headsetCue(.tooShort) }
         case .nothingHeard:
-            speaker.resume(); pump(); showNotice("I didn't catch anything.")
+            if endTalkOver(heardFailed ? .transcriptionFailed : .nothingHeard) == .skip {
+                pump(); showSkipped()
+                if byHeadset { headsetCue(.nothingHeard, words: false) }
+                break
+            }
+            pump(); showNotice("I didn't catch anything.")
             if byHeadset { headsetCue(.nothingHeard) }
         case .dropped(let heard, let reason):
             // Like a hold that was too short: the paused voice carries on.
-            speaker.resume(); pump()
+            endTalkOver(.phantom); pump()
             showNotice(VoiceGuard.droppedNotice(heard: heard, reason: reason, phrase: yesPhrase))
             if byHeadset { headsetCue(.phantom) }
         case .stopAgent:
-            speaker.resume(); pump()
+            endTalkOver(.stopPhrase); pump()
             if mode == .keep {
                 // said after a long silence with the setting "not sent": nothing is stopped and nothing is kept
                 hvLog("stop phrase: heard at the end of a long silence; nothing is stopped, nothing is kept")
@@ -1465,14 +1546,21 @@ final class AppModel: ObservableObject {
             }
         case .send(let words):
             if mode == .keep {
-                speaker.resume(); pump()
+                endTalkOver(.keptNotSent); pump()
                 holdUnsent(words, in: id)
                 if byHeadset { headsetCue(.keptNotSent) }
-            } else {
-                let result = await send(words, spoken: true, in: id)
+            } else if let queued = queueSend(words, spoken: true, in: id) {
+                // queued: `takeInterruption` has dropped the paused line, with its note (what `send` does, here so that a message
+                // that could not even be queued is told apart below)
+                await queued.task.value
+                let result = outbox.first { $0.id == queued.id }?.state
                 if byHeadset {
                     switch result { case .failed?, .notSent?: headsetCue(.deliveryFailed); default: headsetCue(.sent) }
                 }
+            } else {
+                // the machine is not there: nothing was sent, and the paused line goes on
+                endTalkOver(.sendFailed, why: "the machine is not connected"); pump()
+                if byHeadset { headsetCue(.deliveryFailed) }
             }
         }
     }
@@ -1502,19 +1590,23 @@ final class AppModel: ObservableObject {
     }
 
     /// Slide away, Cancel, the headset's double press, or leaving the thread: the recording is thrown away. `cue`: the third
-    /// tone for a recording the headset button started (the callers that sound it themselves pass false).
-    func cancelRecording(cue: Bool = true, viaFlow: Bool = false) {
+    /// tone for a recording the headset button started (the callers that sound it themselves pass false). `ending`: why, for the
+    /// line the recording paused (`endTalkOver`); `why` says more in the log.
+    func cancelRecording(cue: Bool = true, viaFlow: Bool = false, ending: TalkOverEnding = .cancelled, why: String? = nil) {
         if !viaFlow, recordingOrigin == .headset, headsetRunner.isActive {   // the screen's own Cancel during a headset message
             headsetRunner.send(.failed(.cancelled))
             return
         }
+        if holdPending, phase == .idle { endedBeforeStart = ending }   // the recorder's answer, when it comes, carries this ending
         holdPending = false; lockWanted = false
         liveTask?.cancel(); liveTask = nil
         watchdog?.cancel(); watchdog = nil
         stopSilenceWatch()
         let origin = recordingOrigin
         if case .recording = phase {
-            _ = recorder.stop(then: keepAlive.queue); phase = .idle; liveWords = ""; speaker.resume(); pump()
+            _ = recorder.stop(then: keepAlive.queue); phase = .idle; liveWords = ""
+            if endTalkOver(ending, why: why) == .skip { showSkipped() }
+            pump()
             recordingOrigin = .finger
             if cue && origin == .headset { headsetCue(.cancelled) }
         } else if origin != .finger && phase == .idle {
@@ -1592,8 +1684,34 @@ final class AppModel: ObservableObject {
             if activity == .holding { headsetRunner.send(.anyPress) }
             else { cancelRecording(cue: false); headsetCue(.cancelled); syncActivity() }
         case .moveNext: headsetMove(.next)
+        case .silence: headsetSilence()
         case .nothing: break
         }
+    }
+
+    /// A triple press (previous track) while a line is read: the same stop as a tap on the line being read. The line stops and what
+    /// waits to be read in the speaking thread is dropped; the speaking thread stays. Lines that arrive later are read as usual.
+    /// What was not heard is kept for the next message to that thread (`silenced`, `takeInterruption`); nothing is sent now.
+    private func headsetSilence() {
+        var threads = Set<String>()
+        if let id = rules.speakingThread { threads.insert(id) }
+        var cut: (thread: String, line: PlayingLine)?
+        if let item = playing {
+            hvLog("silenced the reading: thread=\(terminalName(item.thread)) seq=\(item.seq) (headset previous track)")
+            threads.insert(item.thread)
+            if let p = speaker.progress {
+                cut = (item.thread, PlayingLine(text: p.text, heardText: p.heardText, firstReading: !(meta[key(item.thread, item.seq)]?.replay ?? false)))
+            }
+        }
+        for id in threads {
+            let queued = speech.pending.filter { $0.thread == id }.count
+            let line = cut?.thread == id ? cut?.line : nil
+            if let added = silenced.silence(thread: id, playing: line, queuedLines: queued) {
+                hvLog("silenced: notes kept for the next message to a thread: cut line \(added.heardTail == nil ? "no" : "yes"), \(added.unheardLines) not heard")
+            }
+            speech.stop(thread: id)
+        }
+        stopSpeaking()
     }
 
     /// A double press (next track) that starts a message to the speaking thread. What can be refused is refused here, before anything is said. Then the
@@ -1608,7 +1726,7 @@ final class AppModel: ObservableObject {
             headsetCue(.couldNotStart("Microphone access is not given. Open the app once."))
             return
         }
-        recordingOrigin = .headset; firstAudioKept = false; recordingProblem = nil
+        recordingOrigin = .headset; firstAudioKept = false; recordingProblem = nil; silenceEndedWithNothing = false
         cueVoice.stop()
         keepAlive.endAnyCue("a press starts a message")
         touchedAt = Date()
@@ -1626,10 +1744,10 @@ final class AppModel: ObservableObject {
     private func flowPerform(_ step: HeadsetStep) {
         switch step {
         case .sayName(let name):
-            speaker.pause()   // a line being read stops: the name is said over the call
+            pauseForTalking()   // a line being read stops: the name is said over the call
             cueVoice.say(name) { hvLog("headset: the name was said") }
         case .releaseOwnAudio:
-            speaker.pause()   // the call way: nothing is said first; a line being read stops here
+            pauseForTalking()   // the call way: nothing is said first; a line being read stops here
             let t0 = ProcessInfo.processInfo.systemUptime
             keepAlive.suspendForCall { [weak self] in
                 hvLog("headset: the app's own audio was let go in \(Int((ProcessInfo.processInfo.systemUptime - t0) * 1000)) ms, \(self?.sincePress() ?? "?") after the press")
@@ -1674,20 +1792,26 @@ final class AppModel: ObservableObject {
             guard let h = heldVoice, !h.discarded, let outcome = h.outcome else { hvLog("headset: nothing to deliver"); return }
             heldVoice = nil
             hvLog("headset: the two seconds are over and nobody cancelled; the message goes on")
-            Task { await act(outcome, thread: h.thread, byHeadset: true, mode: .hold) }
+            Task { await act(outcome, thread: h.thread, byHeadset: true, mode: .hold, heardFailed: h.heardFailed) }
         case .discardHeld:
             hvLog("headset: a press in the two seconds cancels the message")
-            if heldVoice?.outcome != nil { heldVoice = nil; speaker.resume(); pump() } else { heldVoice?.discarded = true }
+            if heldVoice?.outcome != nil { heldVoice = nil; endTalkOver(.cancelled, why: "a press in the two seconds"); pump() } else { heldVoice?.discarded = true }
         case .keepClip:
             hvLog("headset: the recording ended by itself; what was heard is kept, not sent")
             finishRecording(viaFlow: true, mode: .keep)
         case .dropClip:
             hvLog("headset: nothing is sent")
-            cancelRecording(cue: false, viaFlow: true)
+            // a long silence with nothing said is a press with nothing said: the paused line is skipped; any other drop (a cancel,
+            // a failure, the call ending) lets it go on. The cue that follows names which.
+            let empty = silenceEndedWithNothing; silenceEndedWithNothing = false
+            cancelRecording(cue: false, viaFlow: true, ending: empty ? .nothingHeard : .cancelled,
+                            why: empty ? "a long silence with nothing said" : "the headset flow dropped the recording")
             let r = recorder; keepAlive.runOnAudioQueue { r.close("the call way ended") }
         case .cue(let outcome):
-            if phase == .idle && !holdPending { recordingOrigin = .finger; speaker.resume(); pump() }
-            headsetCue(outcome)
+            if phase == .idle && !holdPending { recordingOrigin = .finger; endTalkOver(Self.talkOverEnding(outcome), why: "headset: \(Self.outcomeName(outcome))"); pump() }
+            // a skipped line gets the tone alone: no "Nothing heard."
+            headsetCue(outcome, words: !(skippedLine && (outcome == .nothingHeard || outcome == .tooShort)))
+            skippedLine = false
         case .restoreWaiting:
             keepAlive.resumeAfterCall()
             reclaimButton("the call is over")
@@ -1782,6 +1906,7 @@ final class AppModel: ObservableObject {
                     let spoke = self.silenceWatch.spoke
                     hvLog("headset: \(due == .tooLong ? "the recording reached its longest" : "a long silence") ends the recording after \(Int(now)) s (words heard: \(spoke ? "yes" : "no"), \(self.silenceWatch.checksWithWords) of \(self.silenceWatch.checks) checks had words); \(spoke ? (self.silenceSends ? "it is sent" : "it is kept, not sent") : "nothing was said, it is dropped")")
                     self.meterTask = nil
+                    self.silenceEndedWithNothing = !spoke   // its drop, once the call is over, skips a line the recording paused
                     self.headsetRunner.send(.recordingTimeout(spoke: spoke, sends: self.silenceSends))
                     return
                 }
@@ -1859,12 +1984,14 @@ final class AppModel: ObservableObject {
     /// A tone, and after it the words that go with it (none while muted). Logged. A call way's restore is over first, so the tone is heard.
     /// Outside a call it is a cue (`cueBegins`): the silence may use the headset while it sounds, and the tone waits for the output to
     /// leave the phone's own speaker, at most `CueRoute.waitLimit`. The cue ends when the tone is over and any words after it are over.
-    private func headsetCue(_ outcome: HeadsetOutcome) {
+    /// `words: false`: the tone alone (a skipped line: nothing is said).
+    private func headsetCue(_ outcome: HeadsetOutcome, words: Bool = true) {
         Task {
             var waited = 0
             while headsetRunner.isActive && !headsetRunner.flow.isRecording && waited < 60 { try? await Task.sleep(nanoseconds: 50_000_000); waited += 1 }
-            let plan = HeadsetCues.plan(outcome, muted: muted)
-            hvLog("headset: tone \(plan.cue.rawValue) (\(Self.outcomeName(outcome)))\(plan.words == nil ? "" : ", then words")\(muted ? " [muted]" : "")")
+            var plan = HeadsetCues.plan(outcome, muted: muted)
+            if !words { plan.words = nil }
+            hvLog("headset: tone \(plan.cue.rawValue) (\(Self.outcomeName(outcome)))\(plan.words == nil ? "" : ", then words")\(muted ? " [muted]" : "")\(words ? "" : " [a line was skipped: no words]")")
             let cue = cueBegins("tone \(plan.cue.rawValue)\(plan.words == nil ? "" : ", then words")")
             let routeWait = await waitForCueRoute(cue)
             if cue != nil, !keepAlive.audio.cueSounding {
@@ -1971,6 +2098,22 @@ final class AppModel: ObservableObject {
         case .keptNotSent: return "kept in the thread, not sent"
         }
     }
+
+    /// How a headset recording that the flow ended with this outcome ended, for the line it paused.
+    private static func talkOverEnding(_ o: HeadsetOutcome) -> TalkOverEnding {
+        switch o {
+        case .nothingHeard: return .nothingHeard
+        case .tooShort: return .tooShort
+        case .interrupted: return .interrupted
+        case .couldNotStart, .callWayFailed: return .couldNotStart
+        case .phantom: return .phantom
+        case .deliveryFailed: return .sendFailed
+        default: return .cancelled
+        }
+    }
+
+    /// The short status for a skipped line, above the talk bar. Nothing is said.
+    private func showSkipped() { showNotice("Skipped", seconds: 3) }
 
     // MARK: sending
 
@@ -2276,8 +2419,9 @@ final class AppModel: ObservableObject {
         return result
     }
 
-    /// Plays a sample of a voice (Settings).
+    /// Plays a sample of a Chinese voice, or of the iPhone's own English voice (Voices).
     func playSample(_ v: VoiceOption) { speaker.playSample(v) }
+    func playEnglishSample() { speaker.playEnglishSample() }
 
     /// Whether Send now is offered for a thread: only where the program's description has a key for it.
     func canSendNow(_ thread: String) -> Bool { ProgramDescriptions.canSendNow(app: self.thread(thread)?.thread.app) }

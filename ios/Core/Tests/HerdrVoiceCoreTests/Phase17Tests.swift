@@ -238,11 +238,11 @@ final class Phase17Tests: XCTestCase {
 
     func testPreviousMovesAndNextStartsOnlyWhileNothingIsRecordedAndNoMessageWaits() {
         var r = HeadsetButtonRules()
-        for a in [HeadsetActivity.idle, .reading] {
-            // changed expectation: next track now starts a recording; previous track (three presses) moves to the next starred thread
-            XCTAssertEqual(r.handle(.nextTrack, at: 1, enabled: true, hasSpeakingThread: true, activity: a).action, .start)
-            XCTAssertEqual(r.handle(.previousTrack, at: 1, enabled: true, hasSpeakingThread: true, activity: a).action, .moveNext)
-        }
+        // idle: next track starts a recording, previous track moves; while a line is read, next starts a recording and previous silences the reading
+        XCTAssertEqual(r.handle(.nextTrack, at: 1, enabled: true, hasSpeakingThread: true, activity: .idle).action, .start)
+        XCTAssertEqual(r.handle(.previousTrack, at: 1, enabled: true, hasSpeakingThread: true, activity: .idle).action, .moveNext)
+        XCTAssertEqual(r.handle(.nextTrack, at: 1, enabled: true, hasSpeakingThread: true, activity: .reading).action, .start)
+        XCTAssertEqual(r.handle(.previousTrack, at: 1, enabled: true, hasSpeakingThread: true, activity: .reading).action, .silence)
         for a in [HeadsetActivity.busy] {
             XCTAssertEqual(r.handle(.nextTrack, at: 1, enabled: true, hasSpeakingThread: true, activity: a).action, .nothing)
             XCTAssertEqual(r.handle(.previousTrack, at: 1, enabled: true, hasSpeakingThread: true, activity: a).action, .nothing)

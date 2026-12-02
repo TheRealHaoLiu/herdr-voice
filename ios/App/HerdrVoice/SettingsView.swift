@@ -90,11 +90,11 @@ struct SettingsView: View {
                 HStack {
                     Text("Voices")
                     Spacer(minLength: 0)
-                    Text(model.effectiveEnglishVoice?.name ?? "Automatic").foregroundStyle(.secondary)
+                    Text("iPhone setting").foregroundStyle(.secondary)
                 }
             }.accessibilityIdentifier("voices-row")
         } header: { Text("Voice") } footer: {
-            Text("Replies are read with the iPhone's own voice. Chinese in a reply is read with the Chinese voice chosen under Voices. Only the thread you opened last speaks, and it keeps speaking when you go back to the list; what other threads say waits as unheard and plays when you open them. Mute silences everything and leaves new lines unheard. An announcement, which an agent uses to be heard wherever you are, is read in any thread with the session's name first; it waits as unheard while muted or with the switch off.")
+            Text("English in a reply is read in the voice chosen in the iPhone's own Read & Speak settings. Chinese is read with the Chinese voice chosen under Voices. Only the thread you opened last speaks, and it keeps speaking when you go back to the list; what other threads say waits as unheard and plays when you open them. Mute silences everything and leaves new lines unheard. An announcement, which an agent uses to be heard wherever you are, is read in any thread with the session's name first; it waits as unheard while muted or with the switch off.")
         }
     }
 
@@ -240,14 +240,14 @@ struct SettingsView: View {
             }
         } header: { Text("Headset button") } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Two quick presses (the headset\u{2019}s next track) record to the speaking thread; hanging up (one press during the call) sends it. Unless \u{201C}One press starts a recording\u{201D} is on, one press alone does nothing else, also while a line is read, because headsets and cars send play and pause by themselves. Three quick presses (previous track) move to the next starred thread. Price: while this is on and a thread is speaking, other apps\u{2019} audio is stopped and the lock screen shows this app as the player.")
+                Text("Next track (two quick presses on most headsets) starts a recording to the speaking thread, also while a line is read aloud (the line waits, and goes on if you cancel). Hanging up (one press during the call) sends the recording. Previous track (three quick presses, or a hold where the headset lets you set that) moves to the next starred thread. While a line is read aloud, it stops the reading and drops the lines still waiting in the speaking thread; the thread stays, and your next message to it tells the agent what you did not hear. Unless \u{201C}One press starts a recording\u{201D} is on, one press alone does nothing else, also while a line is read, because headsets and cars send play and pause by themselves. Price: while this is on and a thread is speaking, other apps\u{2019} audio is stopped and the lock screen shows this app as the player.")
                 if model.headsetButton {
                     Text("It records with the headset\u{2019}s microphone, as a call. Price: while you record, a call shows on the screen. The next press hangs up; the message then waits two seconds, and any press in that time cancels it.")
-                    Text("One press starts a recording: off, two quick presses start a recording. On, one press starts it (also while a line is read) and the next press sends it. Turn it off where something else sends play and pause by itself, such as a car.")
+                    Text("One press starts a recording: off, next track starts a recording. On, one press starts it (also while a line is read) and the next press sends it. Turn it off where something else sends play and pause by itself, such as a car.")
                     Text("The session\u{2019}s name tells you where the message will go. Off, you hear the tone alone.")
                     Text("A long silence ends a recording the headset button started, by itself, after the time you choose in which the phone heard no words (noise alone, such as children playing, is not words; every few seconds the phone listens to the last stretch to tell, and none lasts longer than five minutes). Kept means the thread shows what was heard, marked as not sent, with a button that sends it; a recording in which nothing was said is dropped either way.")
                     Text("Keep idle silence off the headset: while the app only waits, the silent sound that keeps it awake plays on the phone\u{2019}s own speaker, where nobody hears it. This stops a headset that is connected to two devices from sending play and pause by itself. Lines, tones and short spoken notes still play on the headset. Turn it off if sound misbehaves.")
-                    Text("Star threads, with the star in the list or in the thread. While nothing is recorded, three quick presses of the headset (previous track) move to the next starred thread and say its name.")
+                    Text("Star threads, with the star in the list or in the thread. While nothing is read or recorded, previous track (three quick presses) moves to the next starred thread and says its name.")
                 }
             }
         }

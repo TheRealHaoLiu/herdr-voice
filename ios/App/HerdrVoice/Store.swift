@@ -96,7 +96,6 @@ enum Store {
     }
     /// Which of the phone's Chinese voices reads Chinese in an agent's line. Mainland Mandarin to start with.
     /// Kept by the voice's own identifier; nil until the person chooses (the best installed Mandarin voice is used then).
-    static var englishVoiceId: String? { get { d.string(forKey: "englishVoiceId") } set { d.set(newValue, forKey: "englishVoiceId") } }
     static var chineseVoiceId: String? { get { d.string(forKey: "chineseVoiceId") } set { d.set(newValue, forKey: "chineseVoiceId") } }
     /// Machines that have connected at least once: a first connection that fails is explained differently
     /// (the likely cause is the local network permission) from one that fails after it worked.

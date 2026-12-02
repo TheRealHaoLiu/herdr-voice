@@ -46,7 +46,7 @@ final class Phase14Tests: XCTestCase {
             (.pause, .idle, .nothing), (.pause, .reading, .nothing), (.pause, .recording, .nothing), (.pause, .busy, .nothing),
             (.toggle, .idle, .nothing), (.toggle, .reading, .nothing), (.toggle, .recording, .nothing), (.toggle, .busy, .nothing),
             (.nextTrack, .idle, .start), (.nextTrack, .reading, .start), (.nextTrack, .recording, .cancel), (.nextTrack, .busy, .nothing),
-            (.previousTrack, .idle, .moveNext), (.previousTrack, .reading, .moveNext), (.previousTrack, .recording, .nothing), (.previousTrack, .busy, .nothing),
+            (.previousTrack, .idle, .moveNext), (.previousTrack, .reading, .silence), (.previousTrack, .recording, .nothing), (.previousTrack, .busy, .nothing),
         ]
         for (c, a, want) in table {
             var r = HeadsetButtonRules()
@@ -77,7 +77,8 @@ final class Phase14Tests: XCTestCase {
                         var want: HeadsetAction
                         switch (c, a) {
                         case (_, .holding): want = .cancel
-                        case (.previousTrack, .idle), (.previousTrack, .reading): want = .moveNext
+                        case (.previousTrack, .idle): want = .moveNext
+                        case (.previousTrack, .reading): want = .silence
                         case (.nextTrack, .idle), (.nextTrack, .reading): want = .start
                         case (.nextTrack, .recording): want = inCall ? .nothing : .cancel
                         case (.play, _), (.pause, _), (.toggle, _):
@@ -108,14 +109,16 @@ final class Phase14Tests: XCTestCase {
         var r = HeadsetButtonRules()
         XCTAssertEqual(decide(.nextTrack, .recording, rules: &r), .cancel)
         // changed expectation: with nothing recorded the double press starts a recording (it used to move between favourite threads)
-        for a in [HeadsetActivity.idle, .reading] { XCTAssertEqual(decide(.nextTrack, a, rules: &r), .start, "\(a)") }
+        XCTAssertEqual(decide(.nextTrack, .idle, rules: &r), .start)
+        XCTAssertEqual(decide(.nextTrack, .reading, rules: &r), .start)
         XCTAssertEqual(decide(.nextTrack, .busy, rules: &r), .nothing)
     }
 
     // changed expectation: the triple press (previous track) now moves to the next starred thread (action moveNext)
     func testPreviousTrackMovesOnlyWhileNothingIsRecordedAndDoesNothingElse() {
         var r = HeadsetButtonRules()
-        for a in [HeadsetActivity.idle, .reading] { XCTAssertEqual(decide(.previousTrack, a, rules: &r), .moveNext) }
+        XCTAssertEqual(decide(.previousTrack, .idle, rules: &r), .moveNext)
+        XCTAssertEqual(decide(.previousTrack, .reading, rules: &r), .silence)
         for a in [HeadsetActivity.recording, .busy] { XCTAssertEqual(decide(.previousTrack, a, rules: &r), .nothing) }
     }
 
