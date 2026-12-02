@@ -24,6 +24,18 @@ now=ctrl+enter
 # /compact), so the message after a slash command carries it again.
 slash=keys
 
+# Compaction: the program forgets the standing instruction when it compacts (/compact, automatic
+# compaction, and compaction while idle). Its PostCompact hook runs after each of them, for the
+# matchers manual and auto; a command that prints nothing adds nothing to the context and starts
+# no turn (Claude Code's hook documentation, read 2026-12). The hook, in the user's settings.json
+# under "hooks":
+#   "PostCompact": [ { "matcher": "manual|auto", "hooks": [ { "type": "command",
+#     "command": "[ -x ~/.local/share/herdr-voice/say ] && ~/.local/share/herdr-voice/say --forgot >/dev/null 2>&1; exit 0" } ] } ]
+# Tried (Claude Code 2.1.334): a typed /compact in an idle session; the program printed
+# "PostCompact [command hook] completed successfully", the marker was gone about 6 seconds after
+# the command was entered, and the program wrote no reply. Not tried: automatic compaction and
+# compaction while idle (the documentation names the same event with the matcher auto).
+
 # Stopping a turn is hc interrupt, as for every program (see programs/README.md).
 # One press is not always enough: with vim-style input the first press only leaves insert mode.
 

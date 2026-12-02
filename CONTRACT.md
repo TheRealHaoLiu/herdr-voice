@@ -112,17 +112,34 @@ The thread lives on the host, next to the agent, so every client reads the same 
    is what makes this possible: hands on a desk keyboard, the voice in a headset that belongs to
    the phone.
 2. With nothing pinned, the device the person most recently talked from speaks, for every
-   thread (**Proposed**; the alternative is thread by thread).
+   thread (**Proposed**; the alternative is thread by thread). A signal that moves a device's
+   reading to a thread (below) counts as talking from that device. With a device pinned, such
+   a signal moves nothing and the client says so.
 3. If that device is offline, nobody speaks and the line waits as unheard on every device.
 
 On any one device:
 
 - **One voice at a time.** One thread is the speaking thread. Lines for every other thread wait
   as unheard, and opening a thread reads what was missed, in order.
+- **The reading moves only on a signal** on a client that follows which agent's pane the
+  person is in (the Mac helper). Going to another pane moves nothing: the thread being read
+  keeps being read, and its later lines too. The signals are talking to an agent, a quick
+  press of the talk key in a pane that is not being read, and a click on that pane's count of
+  waiting lines. The reading then moves to that pane's thread and its waiting lines are read,
+  oldest first. An announcement is read whatever thread is open, as before.
 - A line counts as heard when it starts playing. When the person sends a message in a thread,
-  every earlier line in it counts as heard, on every device.
-- **Talking over a reply** pauses it. Sending the message drops the rest of that reply, and the
-  message carries a note of how far the person heard.
+  every earlier line in it counts as heard, on every device. The message says what was not
+  heard: where a line stopped when the person talked over it or the reading moved away from
+  it, and how many lines it marks as heard that were never read. A line that was cut is not
+  read again; the note carries its last words instead.
+- **Talking over a reply** pauses it. What happens next depends on how the recording ends:
+  - Sending the message drops the rest of that reply and that thread's waiting lines, and the
+    message carries a note of how far the person heard.
+  - Cancelling the recording resumes the reply where it stopped.
+  - A quick press with nothing said skips the reply: it is not read again, and reading goes on
+    with the next waiting line. On the Mac helper this holds in the pane of the thread being
+    read; in another pane the same press moves the reading there (above). (The handheld
+    client has not been checked against this rule.)
 - A mute silences the whole client. Lines that arrive meanwhile stay unheard.
 
 ## Saying yes, and stopping
@@ -157,11 +174,20 @@ For a recording started with no finger on the screen (a headset button):
   mistake is worse than one said twice.
 - It starts only with a command no device sends by itself (on a headset, the double press). Play and
   pause never start one, because headsets and cars send them unasked.
+- While a line is read aloud, next track interrupts it and starts a recording as everywhere else.
+- Previous track stops the reading and drops what waits in the speaking thread, which does not move;
+  the person's next message to that thread says what was not heard.
 
 ## The standing instruction
 
 Nothing is installed in a program. The first `[voice]` message to an agent carries the standing
 instruction, and it is sent once more when its wording changes or the agent has lost it.
+
+An agent loses the instruction when its program compacts or clears its context. Nothing is sent
+to the agent when that happens: an idle agent stays idle. The program's own hook tells the host
+that the instruction is gone (`say --forgot`), and the next `[voice]` message the person sends
+carries it again. A program with no such hook keeps the older behaviour: the instruction comes
+back after a slash command sent through a client, or when its wording changes.
 
 The instruction covers, as rules and never as judgement calls:
 

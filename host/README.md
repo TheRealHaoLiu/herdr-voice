@@ -53,6 +53,7 @@ say --announce "<words>"                           the same, read aloud whatever
 say --to <terminal> "<words>"                      speak into another thread, on purpose
 say --me --terminal <t> --device <id> "<words>"    a client records the person's own words
 say --heard <seq> --terminal <t>                   a client: lines up to <seq> were heard
+say --forgot                                       a hook: the program lost the standing instruction
 ```
 
 Each call adds one line to the record. The record is tab-separated:
@@ -62,6 +63,14 @@ are dropped. `seq` only counts up. Writes are under a lock, then the record is t
 and `DAYS`. The lock is a file that is complete when it appears (it holds the pid of the call that
 has it); a call that dies leaves a lock any later call breaks, one at a time. Output: nothing, except the words when `ECHO=1` (never for `--me`
 or `--heard`). Exit: 0 done, 2 wrong use, 3 could not do it.
+
+**`--forgot`** is run by a hook of the agent's own program when the program has compacted or
+cleared its context, and so may have lost the standing instruction. It removes the thread's
+`.primed` marker and does nothing else: no line in the record, no output, nothing sent to the
+agent. The next message through `hear` then carries the instruction again. The thread is
+`$HC_TERMINAL_ID` (or `--terminal`); with neither it does nothing and exits 0, so the same hook is
+harmless in a session that runs outside herdr-core. How to set the hook up is in the program's
+description under `../programs/`.
 
 ## hear
 

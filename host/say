@@ -7,10 +7,15 @@
 #   say --to <terminal id> "<words>"                   speak into another thread, on purpose
 #   say --me --terminal <id> --device <id> "<words>"   a client records the person's own words
 #   say --heard <seq> --terminal <id>                  a client: lines up to <seq> were heard
+#   say --forgot                                       the agent's program lost what it was told
 #
 # Appends one line to threads/<terminal id>.tsv under a lock, then trims the record to the
 # newest KEEP lines and drops lines older than DAYS (config file, 0 = no limit).
 # KEEP=none keeps no count limit and lets --heard remove what has been heard.
+# --forgot is for a hook of the agent's program that runs when the program has compacted or
+# cleared its context: it removes threads/<terminal id>.primed, so the next message through hear
+# carries the standing instruction again. It writes nothing to the record, prints nothing and
+# sends nothing; outside an hc terminal it does nothing and exits 0.
 # With ECHO=1 in the config, a plain, --show, --announce or --to call prints its words back.
 # Data directory: $HERDR_VOICE_DIR if set, otherwise the directory this script lives in.
 # Exit status: 0 done, 2 wrong use, 3 could not do it.
@@ -27,17 +32,20 @@ usage: say [--show <file>] [--announce] "<words>"
        say --to <terminal id> [--announce] "<words>"
        say --me --terminal <id> --device <id> "<words>"
        say --heard <seq> --terminal <id>
+       say --forgot
   --show <file>      show a picture or file to the person with the words (10 MB at most)
   --announce         also read the words aloud, whatever thread is open (done, blocked, need the person)
   --to <terminal id> speak into another thread; needs a terminal id of your own (\$HC_TERMINAL_ID)
   --me               a client records the person's own words (needs --terminal, takes --device)
   --heard <seq>      a client: lines up to <seq> were heard; removed only when KEEP=none
+  --forgot           for a hook: this program lost the standing instruction (a compaction);
+                     the next voice message carries it again. Silent; nothing is sent
 The thread is \$HC_TERMINAL_ID unless --terminal is given.
 USAGE
 }
 usage() { helptext >&2; exit 2; }
 
-SHOW=; ME=0; TERM_ID=; DEVICE=; WORDS=; HAVE_WORDS=0; ANNOUNCE=0; TO=; HAVE_TO=0; HEARD=
+SHOW=; ME=0; TERM_ID=; DEVICE=; WORDS=; HAVE_WORDS=0; ANNOUNCE=0; TO=; HAVE_TO=0; HEARD=; FORGOT=0
 while [ $# -gt 0 ]; do
   case $1 in
     --show)     [ $# -ge 2 ] || usage; SHOW=$2; shift 2;;
@@ -45,6 +53,7 @@ while [ $# -gt 0 ]; do
     --announce) ANNOUNCE=1; shift;;
     --to)       [ $# -ge 2 ] || usage; TO=$2; HAVE_TO=1; shift 2;;
     --heard)    [ $# -ge 2 ] || usage; HEARD=$2; shift 2;;
+    --forgot)   FORGOT=1; shift;;
     --terminal) [ $# -ge 2 ] || usage; TERM_ID=$2; shift 2;;
     --device)   [ $# -ge 2 ] || usage; DEVICE=$2; shift 2;;
     --help|-h)  helptext; exit 0;;
@@ -58,6 +67,16 @@ for w in "$@"; do
 done
 
 [ -n "$TERM_ID" ] || TERM_ID=${HC_TERMINAL_ID:-}
+if [ $FORGOT = 1 ]; then
+  [ $ME = 0 ] && [ $ANNOUNCE = 0 ] && [ $HAVE_TO = 0 ] && [ -z "$SHOW" ] && [ $HAVE_WORDS = 0 ] && [ -z "$HEARD" ] && [ -z "$DEVICE" ] \
+    || die 2 "--forgot goes alone, or with --terminal"
+  [ -n "$TERM_ID" ] || exit 0
+  case $TERM_ID in
+    *[!A-Za-z0-9._-]*|.|..) die 2 "bad terminal id '$TERM_ID'";;
+  esac
+  rm -f "${DATA:?}/threads/${TERM_ID:?}.primed" || die 3 "cannot remove the mark of $TERM_ID"
+  exit 0
+fi
 [ -n "$TERM_ID" ] || die 2 "no terminal id: run it inside an hc terminal (\$HC_TERMINAL_ID) or pass --terminal <id>"
 case $TERM_ID in
   *[!A-Za-z0-9._-]*|.|..) die 2 "bad terminal id '$TERM_ID'";;
