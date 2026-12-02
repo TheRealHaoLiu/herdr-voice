@@ -140,8 +140,11 @@ class VoiceMachine(val api: HerdrApi, val coreId: String, val deviceId: String, 
      * What a device does when it connects: installs or updates the files, announces itself in the note, and
      * removes the records of terminals herdr-core no longer knows. Returns the ids swept.
      */
-    suspend fun prepare(files: List<InstalledFile>, retention: Retention = Retention(), yes: String? = null, now: Long = System.currentTimeMillis()): List<String> {
-        host.install(files, retention, yes)
+    suspend fun prepare(
+        files: List<InstalledFile>, retention: Retention = Retention(), yes: String? = null, keepConfig: Boolean = false,
+        now: Long = System.currentTimeMillis(),
+    ): List<String> {
+        host.install(files, retention, yes, keepConfig)
         heartbeat(now)
         return sweep()
     }

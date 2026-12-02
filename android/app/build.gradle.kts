@@ -30,8 +30,35 @@ android {
     }
 }
 
+// The files the app installs on a machine (`say`, `hear`, `instruction`, the program descriptions) are packed
+// into the app from their one copy in the repository, as the phone app does.
+abstract class HostFiles : DefaultTask() {
+    @get:InputFiles abstract val commands: ConfigurableFileCollection
+    @get:InputFiles abstract val programs: ConfigurableFileCollection
+    @get:OutputDirectory abstract val out: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val host = out.get().asFile.resolve("host")
+        host.deleteRecursively()
+        host.resolve("programs").mkdirs()
+        commands.forEach { it.copyTo(host.resolve(it.name)) }
+        programs.forEach { it.copyTo(host.resolve("programs/${it.name}")) }
+    }
+}
+val repo = rootDir.parentFile
+val hostFiles = tasks.register<HostFiles>("hostFiles") {
+    commands.from(repo.resolve("host/say"), repo.resolve("host/hear"), repo.resolve("host/instruction"))
+    programs.from(fileTree(repo.resolve("programs")) { exclude("README.md", ".*") })
+}
+androidComponents {
+    onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(hostFiles) { it.out } }
+}
+
 dependencies {
     implementation(project(":core"))
+    // So the screen can follow the model on Android's main thread.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation(project(":ssh"))
     // On Android the SSH library has no Ed25519 host keys, no Curve25519 key exchange and no ChaCha20 of its
     // own (it takes them from Java 11 and 15, which Android is not): it looks for them in Bouncy Castle.

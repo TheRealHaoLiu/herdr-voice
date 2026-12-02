@@ -1,12 +1,13 @@
 #!/bin/sh
-# fetch.sh: downloads what the speech trial needs into the cache folder ($HERDR_VOICE_ANDROID_BUILD,
+# fetch.sh: downloads what the app and the speech trial need into the cache folder ($HERDR_VOICE_ANDROID_BUILD,
 # default ~/Library/Caches/herdr-voice-monorepo-build/android), under dl/, and unpacks the models there.
-# About 900 MB of downloads, 1.1 GB unpacked. Each file is checked against the checksum written here;
+# About 1 GB of downloads, 1.3 GB unpacked. Each file is checked against the checksum written here;
 # a file already there and correct is not fetched again. Nothing goes into the working copy or onto a device.
 #
 #   the speech library   sherpa-onnx 2.0.3 for Android (Apache-2.0)
 #   speech to text       Parakeet TDT 0.6B v2, 8-bit (English; the model the phone app and the Mac helper use)
-#   two voices to compare: Piper "lessac" medium, and Kokoro 0.19
+#   the app's voice      Supertonic 3, 8-bit (the app reads with its tenth speaker)
+#   two voices to compare in the trial: Piper "lessac" medium, and Kokoro 0.19
 #   how words are pronounced, for both voices: lexicon-en-us.txt (sherpa-onnx 2 ignores a voice's espeak-ng-data)
 set -eu
 cache=${HERDR_VOICE_ANDROID_BUILD:-$HOME/Library/Caches/herdr-voice-monorepo-build/android}
@@ -30,6 +31,8 @@ get aar sherpa-onnx-2.0.3.aar "$base/v2.0.3/sherpa-onnx-2.0.3.aar" \
   4c766e2e74c9d33d595338c21fe3b305c73ba45d47e96a235675c33142a2ec50
 get parakeet parakeet.tar.bz2 "$base/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2" \
   6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714
+get supertonic supertonic.tar.bz2 "$base/tts-models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2" \
+  82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427
 get piper piper.tar.bz2 "$base/tts-models/vits-piper-en_US-lessac-medium.tar.bz2" \
   9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e
 get kokoro kokoro.tar.bz2 "$base/tts-models/kokoro-en-v0_19.tar.bz2" \
@@ -37,6 +40,7 @@ get kokoro kokoro.tar.bz2 "$base/tts-models/kokoro-en-v0_19.tar.bz2" \
 get lexicon lexicon-en-us.txt "$base/tts-models/lexicon-en-us.txt" \
   8b67ae549a465eee78f92ecb74644ad90c3c58ce65f19c68baf85878a10ef73a
 unpack parakeet parakeet.tar.bz2 sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8
+unpack supertonic supertonic.tar.bz2 sherpa-onnx-supertonic-3-tts-int8-2026-05-11
 unpack piper piper.tar.bz2 vits-piper-en_US-lessac-medium
 unpack kokoro kokoro.tar.bz2 kokoro-en-v0_19
 echo "$cache/dl"

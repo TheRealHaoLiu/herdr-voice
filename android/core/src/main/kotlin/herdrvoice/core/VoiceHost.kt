@@ -53,7 +53,7 @@ class VoiceHost(val api: HerdrApi) {
      * differs, and sets every file's mode. `files` are `say`, `hear`, `instruction` and `programs/…` as the
      * app ships them (the modes are those `host/install` gives). Returns true when anything was written.
      */
-    suspend fun install(files: List<InstalledFile>, retention: Retention = Retention(), yes: String? = null): Boolean {
+    suspend fun install(files: List<InstalledFile>, retention: Retention = Retention(), yes: String? = null, keepConfig: Boolean = false): Boolean {
         val dir = dataDir()
         val mk = api.exec(argv = listOf("sh", "-c",
             "mkdir -p -m 700 \"\$1\" \"\$1/threads\" \"\$1/programs\" && chmod 700 \"\$1\" \"\$1/threads\" \"\$1/programs\"", "sh", dir))
@@ -64,8 +64,10 @@ class VoiceHost(val api: HerdrApi) {
             api.fileWrite("$dir/${f.path}", f.data)
             changed = true
         }
+        // `keepConfig`: a `config` that is there is another device's choice and is left as it is.
         val config = configText(retention, yes)
-        if (api.fileRead("$dir/config") != config) {
+        val there = api.fileRead("$dir/config")
+        if (there != config && !(keepConfig && there != null)) {
             api.fileWrite("$dir/config", config.toByteArray(Charsets.UTF_8))
             changed = true
         }

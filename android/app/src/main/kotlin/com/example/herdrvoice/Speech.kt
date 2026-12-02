@@ -256,9 +256,13 @@ class Recorder {
 }
 
 /** Plays speech as it is made: write() each piece, then finish() waits for the last of it to be heard. */
-class Player(private val rate: Int) {
+class Player(private val rate: Int, bufferSeconds: Int = 1) {
     private val track: AudioTrack
-    private var written = 0L
+    /** Samples handed over so far. */
+    var written = 0L
+        private set
+    /** Samples that have been played. */
+    val played: Long get() = try { track.playbackHeadPosition.toLong() and 0xffffffffL } catch (_: IllegalStateException) { written }
 
     init {
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
@@ -277,7 +281,7 @@ class Player(private val rate: Int) {
                     .build()
             )
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setBufferSizeInBytes(maxOf(min, rate * 4))
+            .setBufferSizeInBytes(maxOf(min, rate * 4 * bufferSeconds))
             .build()
         // Start with the first piece; by default a track waits until its whole buffer is full.
         track.setStartThresholdInFrames(maxOf(1, rate / 50))
@@ -288,6 +292,15 @@ class Player(private val rate: Int) {
         if (samples.isEmpty()) return
         track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
         written += samples.size
+    }
+
+    /** Silences it at once; a write that is waiting returns. `abort` still has to follow. */
+    fun pause() { try { track.pause() } catch (_: IllegalStateException) {} }
+
+    /** Stops the sound at once and throws away what was not played. A write that is waiting returns. */
+    fun abort() {
+        try { track.pause(); track.flush(); track.stop() } catch (_: IllegalStateException) {}
+        track.release()
     }
 
     fun finish() {
