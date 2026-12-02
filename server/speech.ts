@@ -3,7 +3,7 @@
 // A job waits here until then. If no worker has asked for a while there is nobody to do it, and the job fails at once.
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 
-export type Job = { id: string; kind: "stt" | "tts"; wav?: string; text?: string; voice?: string };
+export type Job = { id: string; kind: "stt" | "tts"; wav?: string; text?: string };
 
 export class SpeechJobs {
   private jobs: Job[] = [];

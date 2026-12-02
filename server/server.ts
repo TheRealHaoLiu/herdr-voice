@@ -59,7 +59,6 @@ function allowed(ip: string): boolean {
 // The rules that need the sound. `guard`: the phantom guard (default on). `stop`: the phrase that stops the agent.
 const GUARD_ON = CONFIG.guard !== false;
 const STOP_SETTING: string | null = typeof CONFIG.stop === "string" ? CONFIG.stop : null;
-const DEFAULT_VOICE = "am_echo";
 
 const PSK = readFileSync(`${STATE}/psk`, "utf8").trim();
 mkdirSync(`${STATE}/tmp`, { recursive: true, mode: 0o700 });
@@ -124,9 +123,8 @@ const has = (app: string, key: string) => !!PROGRAMS[app]?.[key];
 
 // ---- speech -------------------------------------------------------------------------------
 const STT_FAILED = "Could not turn that into text. Speech is done by a worker on the server's machine, and none is running. Until there is one, type instead.";
-function voice(): string { const v = readState("voice"); return /^[a-z]{2}_[a-z0-9_]{2,30}$/.test(v) ? v : DEFAULT_VOICE; }
 async function tts(text: string): Promise<string | null> { // WAV, base64; null when it cannot be voiced right now
-  try { const r = await speech.run({ kind: "tts", text, voice: voice() }, 30000); return typeof r.audio === "string" && r.audio.length > 200 ? r.audio : null; }
+  try { const r = await speech.run({ kind: "tts", text }, 30000); return typeof r.audio === "string" && r.audio.length > 200 ? r.audio : null; }
   catch { return null; }
 }
 
@@ -134,7 +132,8 @@ async function tts(text: string): Promise<string | null> { // WAV, base64; null 
 // A device is known by the id it sends (x-voice-client), its name by x-voice-name. Its open thread is the one it last
 // opened or talked to; with one voice at a time, that is the only thread whose lines it reads aloud (announcements aside).
 type Item = { id: number; kind: "progress" | "announcement" | "me"; address: string; seq: number; at: number; who: string; from: string;
-              relayed: string | null; text: string; file: boolean; play: boolean; spoken: string; audio?: string | null };
+              relayed: string | null; text: string; file: boolean; play: boolean; spoken: string; audio?: string | null;
+              deviceName?: string | null };
 type Client = { id: string; name: string; seen: number; open: string | null; announcements: boolean; wantAudio: boolean;
                 outbox: Item[]; waiters: Set<() => void> };
 const clients = new Map<string, Client>();
@@ -163,6 +162,17 @@ function devicesOf(note: Note) {
   const d = noteDevices(note);
   for (const c of liveClients()) d[c.id] = { name: c.name, seen: Date.now() };
   return d;
+}
+/** A device's name as the note knows it, for the page's "from <device>" label; null when it is not known. */
+const deviceNameOf = (devices: Record<string, { name: string }>, id: string | null) => (id && devices[id]?.name) || null;
+/** Where a thread's replies are read aloud, for the page's reply line. Display only: who speaks is speakingDevice's.
+ * `name` is the device the rules point at (the pin, else the device the person last talked from), even while it is
+ * offline and its lines wait; `mine` is whether this device is the one that speaks now. */
+function speakerOf(c: Client, note: Note | null, tid: string) {
+  if (!note) return { mine: false, name: null, pinned: false };
+  const pin = notePin(note), marks = noteMarks(note, tid), devices = devicesOf(note);
+  const id = pin?.device ?? marks?.from ?? null;
+  return { mine: !!id && speakingDevice(pin, marks, devices, Date.now()) === c.id, name: deviceNameOf(devices, id), pinned: !!pin?.device };
 }
 /** Keeps the connected devices' `seen` time fresh in every host's note, so other devices know they are online. */
 async function presence(list = liveClients()) {
@@ -224,9 +234,10 @@ async function deliver(h: Host, tid: string, lines: RecordLine[]) {
   try { note = (await h.noteRead()).note; } catch {}
   const speaker = speakingDevice(notePin(note), noteMarks(note, tid), devicesOf(note), Date.now());
   const name = await labelOf(address);
+  const devices = devicesOf(note);
   let played = 0;
   for (const l of lines) for (const c of live) {
-    if (l.who === "me") { if (l.device !== c.id && c.open === address) push(c, await itemFor(h, tid, l, c, speaker, name)); continue; }
+    if (l.who === "me") { if (l.device !== c.id && c.open === address) push(c, { ...await itemFor(h, tid, l, c, speaker, name), deviceName: deviceNameOf(devices, l.device) }); continue; }
     if (c.open !== address && !(l.who === "announce" && c.announcements)) continue;
     const x = await itemFor(h, tid, l, c, speaker, name);
     if (push(c, x) && x.play) played = Math.max(played, l.seq); // a line already handed over is not marked heard again
@@ -268,7 +279,7 @@ setInterval(async () => { if (remoteTick++ % 3 === 0) for (const m of await live
 
 /** A device opens a thread: it becomes its speaking thread, and when this device is the one that speaks, what was missed is
  * read in order (SpeakingState.open, UnheardCount). Returns the record and the lines that are being read. */
-async function openThread(c: Client, a: Addr): Promise<{ lines: RecordLine[]; reading: Set<number> }> {
+async function openThread(c: Client, a: Addr): Promise<{ lines: RecordLine[]; reading: Set<number>; note: Note | null }> {
   const old = c.open;
   c.open = a.full;
   if (old !== a.full) c.outbox = c.outbox.filter(x => x.address !== old || x.kind !== "progress" || !x.play); // the old thread's voice stops
@@ -277,10 +288,10 @@ async function openThread(c: Client, a: Addr): Promise<{ lines: RecordLine[]; re
   const lines = await h.readRecord(a.tid);
   const reading = new Set<number>();
   let note: Note;
-  try { note = (await h.noteRead()).note; } catch { return { lines, reading }; }
+  try { note = (await h.noteRead()).note; } catch { return { lines, reading, note: null }; }
   const marks = noteMarks(note, a.tid);
   const missed = unheardLines(lines, marks?.heard ?? null);
-  if (!missed.length || speakingDevice(notePin(note), marks, devicesOf(note), Date.now()) !== c.id) return { lines, reading };
+  if (!missed.length || speakingDevice(notePin(note), marks, devicesOf(note), Date.now()) !== c.id) return { lines, reading, note };
   const name = await labelOf(a.full);
   for (const l of missed) {
     const x = await itemFor(h, a.tid, l, c, c.id, name);
@@ -289,7 +300,7 @@ async function openThread(c: Client, a: Addr): Promise<{ lines: RecordLine[]; re
     push(c, x); reading.add(l.seq);
   }
   if (reading.size) await heard(h, a.tid, Math.max(...reading));
-  return { lines, reading };
+  return { lines, reading, note };
 }
 
 // ---- asking, sending, following a turn ------------------------------------------------------
@@ -416,7 +427,10 @@ async function answer(c: Client, a: Addr, choice: string, what: string | null, w
 async function sessions() {
   const out: any[] = [];
   const remote = new Set(await liveMachines());
-  for (const t of await core.terminals()) {
+  const all = await core.terminals();
+  const byAddress = new Map<string, any>();
+  for (const t of all) { const a = parseAddr(String(t?.address ?? "")); if (a) byAddress.set(a.full, t); }
+  for (const t of all) {
     const a = parseAddr(String(t?.address ?? ""));
     const st = typeof t?.status === "object" && t.status ? t.status : null;
     if (!a || t.state !== "live" || !st || (a.machine && !remote.has(a.machine))) continue;
@@ -425,19 +439,46 @@ async function sessions() {
                folder: String(t.cwd ?? "").split("/").filter(Boolean).pop() ?? "", active_ms: t.status_ms ?? t.created_ms ?? 0,
                can_now: has(String(st.app ?? ""), "now") });
   }
+  const listed = new Set(out.map(s => s.address));
+  const parents = new Map(out.map(s => [s.address, listedParent(s.address, byAddress, listed)]));
+  for (const s of out) { // a loop among listed sessions: none of its members has a parent
+    const seen = new Set<string>(); let p = parents.get(s.address) ?? null;
+    while (p && p !== s.address && !seen.has(p)) { seen.add(p); p = parents.get(p) ?? null; }
+    s.parent = p === s.address ? null : parents.get(s.address) ?? null;
+  }
   return out.sort((x, y) => y.active_ms - x.active_ms);
+}
+/** The session that started this one: herdr-core gives each terminal the id of the terminal that started it (`parent`, a
+ * terminal of the same machine). The nearest ancestor that is itself listed, in the same address form; ancestors that are not
+ * listed (not live, not an agent) are passed over. None, a parent named on another machine, or a loop: null. */
+function listedParent(address: string, byAddress: Map<string, any>, listed: Set<string>): string | null {
+  const machine = parseAddr(address)?.machine ?? null;
+  const seen = new Set([address]);
+  let t = byAddress.get(address);
+  for (;;) {
+    const p = t?.parent;
+    if (typeof p !== "string" || !isSafeTerminalId(p)) return null; // none, or not a terminal id (an address on another machine)
+    const up = machine ? `${machine}/${p}` : p;
+    if (seen.has(up)) return null;
+    seen.add(up);
+    if (listed.has(up)) return up;
+    t = byAddress.get(up);
+    if (!t) return null;
+  }
 }
 
 async function history(c: Client, a: Addr, limit: number) {
-  const { lines, reading } = await openThread(c, a);
+  const { lines, reading, note } = await openThread(c, a);
   const h = hostOf(a.machine);
+  const devices = note ? devicesOf(note) : {};
   const items = [];
   for (const l of lines.filter(l => !reading.has(l.seq)).slice(-Math.max(1, Math.min(limit || 60, 300)))) {
     const ft = fromTerminal(l);
     items.push({ seq: l.seq, at: l.at * 1000, who: l.who, text: l.words, file: !!l.file,
-                 ...(l.who === "me" ? { device: l.device } : {}), ...(ft && isSafeTerminalId(ft) ? { relayed: await labelOf(h.address(ft)) } : {}) });
+                 ...(l.who === "me" ? { device: l.device, deviceName: deviceNameOf(devices, l.device) } : {}),
+                 ...(ft && isSafeTerminalId(ft) ? { relayed: await labelOf(h.address(ft)) } : {}) });
   }
-  return { items, reading: reading.size };
+  return { items, reading: reading.size, speaker: speakerOf(c, note, a.tid) };
 }
 
 async function stream(c: Client, after: number, waitSecs: number) {
@@ -451,7 +492,8 @@ async function stream(c: Client, after: number, waitSecs: number) {
   for (const x of c.outbox.filter(x => x.id > after)) {
     if (x.play && c.wantAudio && x.audio === undefined) x.audio = await tts(x.spoken);
     items.push({ id: x.id, kind: x.kind, address: x.address, seq: x.seq, at: x.at, who: x.who, from: x.from, relayed: x.relayed, text: x.text,
-                 file: x.file, play: x.play, say: x.play ? x.spoken : "", audio: x.play && c.wantAudio ? x.audio ?? null : null });
+                 file: x.file, play: x.play, say: x.play ? x.spoken : "", audio: x.play && c.wantAudio ? x.audio ?? null : null,
+                 ...(x.kind === "me" ? { deviceName: x.deviceName ?? null } : {}) });
   }
   return { items, last: items.length ? items[items.length - 1].id : after, epoch: EPOCH };
 }

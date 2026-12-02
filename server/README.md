@@ -11,7 +11,9 @@ and the pin in the shared note, Allow, Deny and a changed request, send now, sto
 a slash command, speech jobs with a stub worker, the handheld's `hvc/api.py` calls, and every route the page calls. A
 second isolated core added as a machine (`hc machine add --via`) stood in for another host (`on: <machine>`). Not tried:
 a real agent program, a real browser or microphone, a real handheld device, real speech, the network mode and pairing, a
-machine reached over ssh. The tests (see "Tests") still run against a stand-in.
+machine reached over ssh. The tests (see "Tests") still run against a stand-in. Since then it is in use on one Mac,
+started by the Mac helper (`mac/helper`), with real agent programs and the page open in a browser; the network mode,
+pairing and a real handheld are still not tried.
 
 ## How it follows the contract
 
@@ -48,7 +50,7 @@ machine reached over ssh. The tests (see "Tests") still run against a stand-in.
 | `core.ts` | herdr-core over `hc connect` (JSON-RPC), and one host: install, records, `hear`, the shared note |
 | `rules.ts` | The rules shared with the phone app, ported from its Swift code |
 | `speech.ts` | Speech jobs for the worker, and turning a clip into 16 kHz mono WAV |
-| `index.html` | The web page |
+| `index.html` | The web page (see "The web page") |
 | `bin/setup` | Creates the access key and the certificate (needs `openssl`) |
 | `bin/herdr-voice-server` | Start, stop, status and settings |
 | `config.example.json` | The settings file |
@@ -62,7 +64,7 @@ sends 16 kHz mono WAV does not need it). `bin/herdr-voice-server check` says whi
 ```sh
 bin/herdr-voice-server start          # as an hc terminal; `run` stays in the foreground
 bin/herdr-voice-server mode network   # also listen on this machine's network address (then restart)
-bin/herdr-voice-server status | stop | port <n> | voice <name> | key | pin-home <name>
+bin/herdr-voice-server status | stop | port <n> | key | pin-home <name>
 ```
 
 By default it listens only on this machine's loopback address, port 8443. In the network mode it also listens on the one
@@ -81,6 +83,36 @@ printf 'x-voice-key: %s\n' "$(cat "$s/psk")" | curl -s --cacert "$s/tls/ca.crt" 
 
 The answer holds `url` (open it on a phone, or show it as a QR code for the handheld's camera) and `cert_url`.
 
+## The web page
+
+One file, no build step, no libraries, no outside requests. Its colours are Atom One Dark, always (no light version);
+body text is at least 4.5:1 against its background. It allows zoom.
+
+- **Sessions on the left**, in one of two views chosen at the top (remembered in this browser), with Refresh at its head:
+  - **Recent**: "Starred" first (stars are kept in this browser only), then "Recent", most recently active first; each
+    shows its machine and, when it applies, "working" or "needs you".
+  - **Tree**: a group per machine (this machine first, then the others by name); under it each session with the sessions
+    it started nested below it, siblings most recently active first; a star marks starred ones. It is built from
+    `parent` in `/api/sessions`.
+
+  Below 800 px wide the list folds into one scrolling row above the conversation; in the Tree view the row keeps the
+  tree's order, nested entries carry a "↳", and each names its machine.
+- **The heading**: the session's name, a star toggle, the machine and "Working", "Needs you" or "Ready" with the last-active
+  time.
+- **Where replies play**, always shown under the heading, from `speaker` in `/api/history`: this browser, a named device,
+  or the device last talked from, and whether the pin decides. "Play replies here" pins this browser; "Release pin" undoes
+  it. "Announcements" lets agents speak up by themselves on this device.
+- **One speaking tab per browser**: every tab of a browser is the same device, so only one tab plays sound, the one holding a
+  Web Locks lock (the first tab opened; the next takes over by itself when it closes). The other tabs show everything and can
+  type and talk, play nothing and keep no lines for later, and offer "Speak in this tab" to take the lock over. Where Web
+  Locks is missing the tab speaks, as before. Tabs still send `audio=1`: the server keeps that flag per device, last request
+  winning, so leaving it off in a silent tab could strip the audio from the speaking tab's lines.
+- **Messages**: the person's words sent from another device carry a small "from <device>" label.
+- **Typing at the bottom**, with Send and, from 800 px wide, Talk beside it; below 800 px a large Talk button sits under
+  the box. Both are one control: hold to talk (or hold the space bar), slide away or press Escape to cancel. Holding pauses
+  the reply being read; sending drops the rest and carries a note of how far it was heard, cancelling resumes it, and a
+  quick press with nothing said skips it (the server already counts the line heard, so nothing is reported).
+
 ## Settings
 
 `~/.config/herdr-voice/config.json` (`HERDR_VOICE_CONFIG`), read at start:
@@ -92,7 +124,7 @@ The answer holds `url` (open it on a phone, or show it as a QR code for the hand
 | `stop` | The phrase that stops the agent; default "Sierra Tango". While it clashes with the host's phrase for yes it is not used. |
 
 The state folder `~/.local/state/herdr-voice` (`HERDR_VOICE_STATE`) holds the access key (`psk`), the certificate
-(`tls/`), `mode`, `address`, `port`, `voice`, and `tmp/` for converting clips. Environment variables used by the tests
+(`tls/`), `mode`, `address`, `port`, and `tmp/` for converting clips. Environment variables used by the tests
 and for unusual set-ups: `HERDR_VOICE_PORT`, `HERDR_VOICE_MODE`, `HERDR_VOICE_BIND`, `HERDR_VOICE_DIR`,
 `HERDR_VOICE_HC` (the herdr-core command), `HERDR_VOICE_FFMPEG`, and the timings `HERDR_VOICE_COLLECT_WAIT_MS`,
 `HERDR_VOICE_GRACE_MS`, `HERDR_VOICE_POLL_MS`, `HERDR_VOICE_WATCH_MS`.
@@ -108,8 +140,8 @@ Every route under `/api/` except `/api/pair` needs the access key (`x-voice-key`
 |---|---|
 | `POST /api/pair` `{code}` | the access key for a one-time code |
 | `POST /api/pair-code` | a one-time code (from this machine only, network mode only) |
-| `GET /api/sessions` | agents on this machine and on connected machines; the pin |
-| `GET /api/history?t=&limit=` | opens the thread: its record, both sides; lines this device is to read now come on the stream instead |
+| `GET /api/sessions` | agents on this machine and on connected machines; the pin. Each session's `parent` is the address of the nearest listed session above it in herdr-core's `parent` chain (unlisted ancestors are passed over), or `null` |
+| `GET /api/history?t=&limit=` | opens the thread: its record, both sides (the person's lines with `device` and `deviceName`); lines this device is to read now come on the stream instead; `speaker: {mine, name, pinned}` says where its replies are read aloud (display only) |
 | `GET /api/announcements?after=&wait=&announce=0\|1` | the device's stream (long poll): spoken lines of its open thread, announcements, the person's words from other devices; `play` says which to read aloud, `audio` is the voice when a worker is there |
 | `POST /api/hear` (a clip) | speech to text, with the phantom guard; the words as heard |
 | `POST /api/say?t=[&spoken=1]` `{text, interrupted?, image?}` | the person's words, through `hear` |
@@ -124,12 +156,12 @@ Every route under `/api/` except `/api/pair` needs the access key (`x-voice-key`
 Speech is done by a separate program on this machine, which asks for work over the loopback address with the access key:
 
 - `GET /api/speech/next?wait=<seconds>` (long poll, at most 30 s) answers `{job: null}` or a job:
-  `{id, kind: "stt", wav}` (base64, 16 kHz mono 16-bit WAV) or `{id, kind: "tts", text, voice}`.
+  `{id, kind: "stt", wav}` (base64, 16 kHz mono 16-bit WAV) or `{id, kind: "tts", text}`.
 - `POST /api/speech/done` with `{id, text}` for speech to text, `{id, audio}` (base64 WAV) for a voice, or `{id, error}`.
 
 When no worker has asked for 40 seconds, speech fails at once with words for the screen, and clients fall back to typing
 (and the web page to the browser's own voice). The Mac helper (`mac/helper/`) is this worker while it runs (Parakeet for
-speech to text, Kokoro for the voice; see its README, "The speech worker").
+speech to text, and it reads in the Mac's system voice, chosen in System Settings, Accessibility, Read & Speak, as 22050 Hz mono WAV; see its README, "The speech worker").
 
 ## Security
 
@@ -156,6 +188,7 @@ worker answers jobs. The files:
 | `tests/routes.test.ts` | the routes the page and the handheld use, through the real `hear` and `say` |
 | `tests/handheld.test.ts` | the handheld's own client code (`clients/handheld/hvc/api.py`) against this server: pairing, the chain check, its routes |
 | `tests/settings.test.ts` | the settings, the host's phrase for yes, the page |
+| `tests/page.test.ts` | the page's talk-over decisions, session list order and tree, heading, reply line and "from" label, cut out of `index.html` and run against stand-ins |
 
 Bun's TLS check does not take the certificate authority's name constraint, so the Bun tests do not check the chain; the
 handheld test does, with Python's OpenSSL.

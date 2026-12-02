@@ -2,43 +2,136 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>Voice</title>
 <style>
-  :root { --bg:#101214; --panel:#1a1d21; --line:#2a2f36; --ink:#e8eaed; --dim:#8b939e; --accent:#e0823d; --ok:#5fb58a; --bad:#e06a5f; }
+  /* Atom One Dark, always. The palette, then what each colour is for; every colour below comes from these.
+     Text is #abb2bf; secondary text is #9da5b4 (the theme's own interface grey), because #5c6370 and #828997 are too faint for
+     words on these backgrounds; #5c6370 is kept for marks that are not words. Red text sits on the darker panel (#21252b) only. */
+  :root { color-scheme:dark;
+    --bg:#282c34; --panel:#21252b; --raised:#2c313a; --select:#3e4451; --seam:#181a1f; --line:#3b4048;
+    --text:#abb2bf; --dim:#9da5b4; --faint:#5c6370;
+    --blue:#61afef; --green:#98c379; --yellow:#e5c07b; --orange:#d19a66; --red:#e06c75; --purple:#c678dd; --cyan:#56b6c2;
+    --paper:var(--panel); --white:var(--bg); --ink:var(--text); --muted:var(--dim); --accent:var(--blue);
+    --rail:var(--panel); --active:var(--raised); --active-ink:var(--text); --route:var(--raised); --route-ink:var(--text); --bubble:var(--panel);
+    --mine:var(--raised); --mine-line:var(--select); --edge:var(--line); --field:var(--bg); --primary:var(--blue); --on-primary:var(--panel);
+    --bad:var(--red); --ok:var(--green); --code:var(--bg); --focus:var(--blue); --rec:var(--red); --on-rec:var(--panel);
+    --off:var(--select); --on-off:var(--text); --working:var(--green); --needs:var(--orange); --star:var(--yellow); --on:var(--blue); }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html,body { height:100%; margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 -apple-system,system-ui,sans-serif; }
-  body { display:flex; flex-direction:column; padding:max(12px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom)); gap:12px; }
-  header { display:flex; gap:8px; align-items:center; }
-  select { flex:1; min-width:0; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:11px 10px; font-size:16px; }
-  button.small { background:var(--panel); color:var(--dim); border:1px solid var(--line); border-radius:10px; padding:11px 12px; font-size:15px; }
+  html,body { height:100%; margin:0; background:var(--paper); color:var(--ink); font:15px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+  body { display:flex; flex-direction:column; }
+  button, input, textarea { font:inherit; color:inherit; }
+  button { cursor:pointer; line-height:1.15; font-weight:650; background:none; border:1px solid transparent; border-radius:10px; padding:9px 12px; min-height:40px; }
+  button:disabled { cursor:default; opacity:.55; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+  .minor, button.small { border-color:var(--edge); background:transparent; color:var(--accent); font-size:14px; }
+  .primary { background:var(--primary); border-color:var(--primary); color:var(--on-primary); }
+  h1,h2,p { margin:0; }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  ::placeholder { color:var(--dim); opacity:1; }
+
+  #app { flex:1; min-height:0; display:grid; grid-template-columns:minmax(210px,22%) minmax(0,1fr); background:var(--white); }
+  /* the session list: Recent (Starred, then Recent) or Tree (by machine, each session over the ones it started) */
+  .rail { background:var(--rail); border-right:1px solid var(--seam); padding:max(12px,env(safe-area-inset-top)) 9px 12px; overflow-y:auto; min-height:0; }
+  .rail-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 2px 4px 7px; }
+  .rail-head > span { font-weight:750; color:var(--ink); font-size:14px; }
+  .rail-head button { font-size:13px; padding:6px 10px; min-height:34px; }
+  .views { display:flex; gap:3px; padding:3px; margin:8px 2px 0; border:1px solid var(--line); border-radius:10px; background:var(--bg); }
+  .views button { flex:1 1 0; min-height:32px; padding:5px 10px; font-size:13px; border-radius:7px; color:var(--dim); }
+  .views button:hover { color:var(--ink); }
+  .views button[aria-pressed="true"] { background:var(--select); color:var(--ink); box-shadow:inset 0 -2px 0 var(--on); }
+  .rail h2 { font-size:12px; font-weight:720; color:var(--muted); margin:16px 7px 6px; }
+  .list { display:grid; gap:2px; }
+  .entry { display:block; width:100%; text-align:left; font-size:14px; font-weight:660; padding:8px; min-height:44px; overflow-wrap:anywhere; }
+  .entry:hover { background:var(--active); }
+  .entry[aria-current="true"] { background:var(--active); color:var(--active-ink); box-shadow:inset 3px 0 0 var(--accent); }
+  .entry small { display:block; color:var(--muted); font-weight:550; font-size:12px; margin-top:2px; }
+  .entry .state { color:var(--working); font-weight:700; }
+  .entry .state.needs { color:var(--needs); }
+  .entry .mark { display:none; color:var(--star); }
+  .entry .branch, .entry .tm { display:none; }
+  .tree .entry { padding-left:calc(8px + var(--depth, 0) * 16px); }
+  .tree .entry .mark { display:inline; }
+  .tree .entry .branch { display:inline; color:var(--faint); }
+  .empty { color:var(--muted); font-size:13px; margin:6px 7px; }
+
+  /* the conversation */
+  .workspace { display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .thread-head { padding:18px 20px 13px; border-bottom:1px solid var(--seam); background:var(--panel); }
+  .title-row { display:flex; align-items:center; gap:8px; }
+  .title-row h1 { flex:1 1 auto; min-width:0; font-size:clamp(20px,2.4vw,27px); letter-spacing:-.03em; line-height:1.1; overflow-wrap:anywhere; }
+  #star { font-size:20px; line-height:1; padding:6px 10px; color:var(--muted); }
+  #star[aria-pressed="true"] { color:var(--star); }
+  .sub { color:var(--muted); font-size:13px; margin-top:4px; }
+  .route { margin-top:11px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .route-state { display:inline-flex; align-items:center; gap:7px; padding:5px 11px; border-radius:100px; background:var(--route); color:var(--route-ink); font-weight:700; font-size:13px; min-height:30px; }
+  .route-state::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--green); flex:none; }
+  .route .push { margin-left:auto; }
+  #ann[aria-pressed="true"], #attach[aria-pressed="true"] { color:var(--on); border-color:var(--on); background:var(--raised); }
+  #ann[aria-pressed="true"]::before { content:"\2713\00a0"; }
+
   #logs { flex:1; min-height:0; display:flex; }
-  .log { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding:2px; }
-  .row { border-radius:12px; padding:10px 12px; max-width:92%; white-space:pre-wrap; overflow-wrap:anywhere; }
-  .me { align-self:flex-end; background:#2b3440; }
-  .said { align-self:flex-start; background:var(--panel); border-left:3px solid var(--accent); }
-  .sys { align-self:center; color:var(--dim); font-size:14px; text-align:center; }
-  .err { align-self:center; color:var(--bad); font-size:14px; text-align:center; }
+  .log { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding:16px 20px; }
+  .row { border-radius:12px; padding:9px 12px; max-width:min(92%,72ch); white-space:pre-wrap; overflow-wrap:anywhere; border:1px solid var(--line); }
+  .me { align-self:flex-end; background:var(--mine); border-color:var(--mine-line); border-radius:12px 3px 12px 12px; }
+  .said { align-self:flex-start; background:var(--bubble); border-left:3px solid var(--accent); border-radius:3px 12px 12px 12px; }
+  .ann { align-self:flex-start; background:var(--bubble); border-left:3px solid var(--needs); border-radius:3px 12px 12px 12px; }
+  .sys { align-self:center; color:var(--muted); font-size:13px; text-align:center; border:0; padding:2px 8px; }
+  .err { align-self:center; color:var(--bad); background:var(--panel); font-size:13px; text-align:center; border:0; border-radius:8px; padding:3px 10px; }
+  .row .from { display:block; font-size:11px; font-weight:740; color:var(--cyan); margin-bottom:3px; white-space:normal; }
   .row img { display:block; max-width:100%; margin-top:8px; border-radius:8px; }
-  .card pre { margin:8px 0 0; padding:8px; background:#0c0e10; border-radius:8px; font:13px/1.4 ui-monospace,Menlo,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
-  details { align-self:stretch; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:8px 10px; }
-  details summary { color:var(--dim); font-size:14px; }
-  details pre { margin:8px 0 0; font:11px/1.35 ui-monospace,Menlo,monospace; overflow-x:auto; white-space:pre; color:#c9ced6; }
-  #talk { flex:none; height:112px; border-radius:22px; border:0; background:var(--accent); color:#1b1206; font-size:21px; font-weight:650;
-          user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:none; }
-  #stop { color:var(--bad); border-color:var(--bad); font-weight:600; }
-  #talk.rec { background:var(--bad); color:#fff; transform:scale(.98); }
-  #talk.rec.away { background:#3a3f47; color:var(--dim); }
-  #talk:disabled { background:#3a3f47; color:var(--dim); }
-  #gate { display:flex; flex-direction:column; gap:10px; margin:auto 0; }
-  #gate input { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:12px; font-size:16px; }
-  #gate button { background:var(--accent); border:0; border-radius:10px; padding:12px; font-size:17px; font-weight:600; }
-  #typed { display:flex; gap:8px; align-items:flex-end; }
-  #typed textarea { flex:1; min-width:0; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:11px 10px;
-                    font:16px/1.35 -apple-system,system-ui,sans-serif; resize:none; height:46px; max-height:140px; overflow-y:auto; }
-  #ann[aria-pressed="true"], #pin[aria-pressed="true"], #attach[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); }
-  .ann { align-self:flex-start; background:var(--panel); border-left:3px solid var(--ok); }
+  .row button.small { margin-left:4px; padding:6px 10px; min-height:34px; }
+  .card pre { margin:8px 0 0; padding:8px; background:var(--code); border-radius:8px; font:13px/1.4 ui-monospace,Menlo,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+  details { align-self:stretch; background:var(--bubble); border:1px solid var(--line); border-radius:12px; padding:8px 10px; }
+  details summary { color:var(--muted); font-size:13px; cursor:pointer; }
+  details pre { margin:8px 0 0; font:11px/1.35 ui-monospace,Menlo,monospace; overflow-x:auto; white-space:pre; color:var(--ink); }
+
+  /* typing at the bottom; the talk button beside Send on a wide screen, the large one below on a narrow one */
+  .composer { border-top:1px solid var(--seam); background:var(--panel); padding:10px 20px max(14px,env(safe-area-inset-bottom)); display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; }
+  .composer label { width:100%; font-size:12px; font-weight:680; color:var(--muted); overflow-wrap:anywhere; }
+  #text { flex:1 1 200px; min-width:0; background:var(--field); color:var(--ink); border:1px solid var(--edge); border-radius:10px; padding:11px 10px;
+          font:16px/1.35 system-ui,-apple-system,sans-serif; resize:none; height:46px; max-height:140px; overflow-y:auto; }
+  .composer button { min-height:46px; }
+  #attach { font-size:17px; padding-inline:11px; }
+  #stop { color:var(--bad); border-color:var(--bad); }
+  .talk { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; touch-action:none; }
+  #talk-small { white-space:nowrap; }
+  #talk-small.rec { background:var(--rec); border-color:var(--rec); color:var(--on-rec); }
+  #talk-small.rec.away { background:var(--off); border-color:var(--off); color:var(--on-off); }
+  #talk { flex:none; height:112px; margin:0 16px max(16px,env(safe-area-inset-bottom)); border-radius:22px; border:0; background:var(--primary); color:var(--on-primary); font-size:21px; font-weight:650; }
+  #talk.rec { background:var(--rec); color:var(--on-rec); transform:scale(.98); }
+  #talk.rec.away { background:var(--off); color:var(--on-off); }
+  #talk:disabled { background:var(--off); color:var(--on-off); opacity:1; }
+  @media (min-width:800px) { #talk { display:none; } }
+
+  @media (max-width:799.98px) {
+    #app { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+    #talk-small { display:none; }
+    .composer { padding:10px 16px 12px; }
+    .rail { display:flex; gap:6px; align-items:stretch; overflow-x:auto; overflow-y:hidden; border-right:0; border-bottom:1px solid var(--seam); padding:max(8px,env(safe-area-inset-top)) 16px 8px; }
+    .rail-head { margin:0; flex:none; }
+    .rail-head > span, .rail h2, .empty, #refresh .word { display:none; }
+    .views { flex:none; margin:0; align-self:center; }
+    .views button { flex:none; }
+    #groups, .group, .list { display:contents; }
+    .entry { flex:none; width:auto; max-width:200px; padding:6px 10px; border-color:var(--line); background:var(--white); }
+    .tree .entry { padding-left:10px; }
+    .entry small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .entry .mark { display:inline; }
+    .tree .entry .tm { display:inline; }
+    .tree .entry .place { display:none; }
+    .thread-head { padding:12px 16px 10px; }
+    .route { margin-top:8px; }
+    .route-state { flex:1 1 100%; }
+    .route .push { margin-left:0; }
+    .log { padding:12px 16px; }
+  }
+
+  #gate { display:flex; flex-direction:column; gap:10px; margin:auto; padding:16px; width:min(100%,440px); }
+  #gate input { background:var(--field); color:var(--ink); border:1px solid var(--edge); border-radius:10px; padding:12px; font-size:16px; }
+  #gate button { background:var(--primary); color:var(--on-primary); border:0; border-radius:10px; padding:12px; font-size:17px; font-weight:600; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -48,16 +141,25 @@
   <input id="key" type="password" autocomplete="off" autocapitalize="off" placeholder="Access key">
   <button id="save">Continue</button>
 </div>
-<header id="top" hidden>
-  <select id="sess" aria-label="Session"></select>
-  <button class="small" id="refresh" aria-label="Refresh sessions">↻</button>
-  <button class="small" id="pin" aria-pressed="false" title="Pin: this device speaks for every session">📌</button>
-  <button class="small" id="ann" aria-pressed="false" title="Let agents speak up by themselves on this device">🔔</button>
-</header>
-<div id="logs" hidden></div>
-<!-- Not a form, and marked as not-a-login: a browser that sees a form offers its password, card and address filling over the box. -->
-<div id="typed" hidden><textarea id="text" rows="1" name="voice-message" autocomplete="off" data-form-type="other" data-1p-ignore data-lpignore="true" placeholder="Type, dictate, or /command"></textarea><button type="button" class="small" id="attach" aria-pressed="false" title="Send a picture with the next message">📎</button><input type="file" id="picture" accept="image/*" hidden><button type="button" class="small" id="go">Send</button><button type="button" class="small" id="stop" hidden>Stop</button></div>
-<button id="talk" hidden disabled>Hold to talk</button>
+<div id="app" hidden>
+  <nav class="rail" id="rail" aria-label="Sessions">
+    <div class="rail-head"><span>Sessions</span><button type="button" class="minor" id="refresh" aria-label="Refresh sessions">↻<span class="word"> Refresh</span></button></div>
+    <div class="views" id="views" role="group" aria-label="Show sessions by"><button type="button" id="view-recent" aria-pressed="true">Recent</button><button type="button" id="view-tree" aria-pressed="false">Tree</button></div>
+    <div id="groups"></div>
+  </nav>
+  <section class="workspace" aria-labelledby="title">
+    <div class="thread-head">
+      <div class="title-row"><h1 id="title">Sessions</h1><button type="button" class="minor" id="star" aria-pressed="false" aria-label="Star this session" hidden>☆</button></div>
+      <p class="sub" id="sub"></p>
+      <div class="route"><span class="route-state" id="route" role="status"></span><button type="button" class="minor" id="pin" hidden>Play replies here</button><button type="button" class="minor" id="speak" hidden>Speak in this tab</button>
+        <button type="button" class="minor push" id="ann" aria-pressed="false" title="Let agents speak up by themselves on this device">Announcements</button></div>
+    </div>
+    <div id="logs"></div>
+    <!-- Not a form, and marked as not-a-login: a browser that sees a form offers its password, card and address filling over the box. -->
+    <div id="typed" class="composer"><label for="text" id="text-label">Message</label><textarea id="text" rows="1" name="voice-message" autocomplete="off" data-form-type="other" data-1p-ignore data-lpignore="true" placeholder="Type, dictate, or /command"></textarea><button type="button" class="minor" id="attach" aria-pressed="false" aria-label="Add a picture" title="Send a picture with the next message">📎</button><input type="file" id="picture" accept="image/*" hidden><button type="button" class="primary" id="go">Send</button><button type="button" class="minor talk" id="talk-small" disabled>Hold to talk</button><button type="button" class="minor" id="stop" hidden>Stop</button></div>
+    <button type="button" class="talk" id="talk" hidden disabled>Hold to talk</button>
+  </section>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 const store = { get(k){ try { return localStorage.getItem(k); } catch { return null; } }, set(k,v){ try { localStorage.setItem(k,v); } catch {} } };
@@ -65,12 +167,13 @@ let key = store.get("voice-key") || "";
 // Each browser is a device of its own: its id goes with every call, and the server keeps it in the hosts' shared note.
 let clientId = store.get("voice-client"); if (!clientId) { clientId = "page-" + Math.random().toString(36).slice(2, 12); store.set("voice-client", clientId); }
 let ctx, stream, rec, chunks = [], recording = false, working = false;
+let current = ""; // the selected session's address: what typing, talking and Stop act on
 
 // Show the newest message by scrolling the message list itself, never the page.
 function toEnd(el) { const l = el.classList.contains("log") ? el : el.closest(".log"); if (l) l.scrollTop = l.scrollHeight; }
 const logs = new Map(); // one conversation per session; only the selected one is visible
 function logFor(t) { if (!logs.has(t)) { const d = document.createElement("div"); d.className = "log"; d.hidden = true; $("logs").append(d); logs.set(t, d); } return logs.get(t); }
-function add(cls, text, t = $("sess").value) { const d = document.createElement("div"); d.className = "row " + cls; d.textContent = text; const log = logFor(t), last = log.lastElementChild; if (cls === "said" && last && last.tagName === "DETAILS" && Date.now() - last.at < 15000) last.before(d); else log.append(d); toEnd(d); return d; }
+function add(cls, text, t = current) { const d = document.createElement("div"); d.className = "row " + cls; d.textContent = text; const log = logFor(t), last = log.lastElementChild; if (cls === "said" && last && last.tagName === "DETAILS" && Date.now() - last.at < 15000) last.before(d); else log.append(d); toEnd(d); return d; }
 function addScreen(text, t) { if (!text) return;
   const last = logFor(t).lastElementChild; // a second look at the same turn updates the panel that is already there
   if (last && last.tagName === "DETAILS") { last.querySelector("pre").textContent = text; last.at = Date.now(); return; }
@@ -85,20 +188,25 @@ async function attachFile(row, t, seq) {
     else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "file"; a.textContent = "  (attached file)"; row.append(a); }
   } catch {}
 }
+// The person's words sent from another device carry that device's name; nothing for this browser's own, or a name not known.
+function fromLabel(x, me) { return x.who === "me" && x.deviceName && x.device !== me ? "from " + x.deviceName : ""; }
 // One line of the record, as a row: the person's words, an agent's spoken line, an announcement; who wrote it with say --to.
 function rowFor(x, t) {
   const cls = x.who === "me" ? "me" : x.who === "announce" ? "ann" : "said";
   const r = add(cls, (x.relayed ? "From " + x.relayed + ": " : "") + x.text, t);
+  const from = fromLabel(x, clientId);
+  if (from) { const s = document.createElement("small"); s.className = "from"; s.textContent = from; r.prepend(s); }
   if (x.at) r.title = new Date(x.at).toLocaleString();
   if (x.file) attachFile(r, t, x.seq);
   return r;
 }
 // Opening a session: its conversation, both sides, from the record on its host. Lines that were missed and that this device
-// is to read come on the stream instead, in order.
+// is to read come on the stream instead, in order. The answer also says where this session's replies are read aloud.
 async function loadHistory(t) {
   const d = logFor(t);
   try {
-    const { items } = await api("/api/history?t=" + encodeURIComponent(t) + "&limit=60");
+    const { items, speaker: sp } = await api("/api/history?t=" + encodeURIComponent(t) + "&limit=60");
+    if (t === current) { speaker = sp || null; paintRoute(); }
     d.replaceChildren();
     for (const x of items) rowFor(x, t).style.opacity = ".8";
     toEnd(d);
@@ -110,30 +218,140 @@ async function api(path, opts = {}) {
   const j = await r.json(); if (!r.ok && j.error) throw new Error(j.error); return j;
 }
 function show(ok) { if (!ok) $("stop").hidden = true;
-  for (const id of ["top","logs","typed","talk"]) $(id).hidden = !ok; $("gate").hidden = ok; }
+  for (const id of ["app","talk"]) $(id).hidden = !ok; $("gate").hidden = ok; }
 function ago(ms) { if (!ms) return ""; const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? "now" : m < 60 ? m + "m ago" : m < 1440 ? Math.round(m / 60) + "h ago" : Math.round(m / 1440) + "d ago"; }
-function label(s) { const what = s.name || s.title || s.folder || s.address; const bits = [s.title && s.name ? null : (s.title ? s.folder : null), s.status === "working" ? "working" : s.status === "blocked" ? "needs you" : ago(s.active_ms)].filter(Boolean); return what + (bits.length ? "  ·  " + bits.join(" · ") : ""); }
-let pinMine = false;
-function paintPin(pin) { pinMine = !!pin?.mine; $("pin").setAttribute("aria-pressed", pinMine ? "true" : "false");
-  $("pin").title = pinMine ? "Pinned here: this device speaks for every session. Tap to release." : pin?.device ? "Pinned to another device. Tap to pin this one." : "Not pinned. Tap to make this device speak for every session."; }
+
+// ---- the session list, the heading, where replies play ---------------------------------------------
+let sessionList = [];  // as /api/sessions gave it: most recently active first
+let speaker = null;    // where the open session's replies are read aloud: {mine, name, pinned}, from /api/history
+function sessionName(s) { return s.name || s.title || s.folder || s.address; }
+function sessionPlace(s) { return s.title && !s.name && s.folder ? s.machine + " · " + s.folder : s.machine; } // a title names no folder: show it
+function sessionState(s) { return s.status === "working" ? "working" : s.status === "blocked" ? "needs you" : ""; }
+// Starred sessions first, then the rest; both most recently active first. Stars are session addresses kept in this browser.
+function splitSessions(list, stars) { const byActive = [...list].sort((x, y) => (y.active_ms || 0) - (x.active_ms || 0));
+  return { starred: byActive.filter(s => stars.includes(s.address)), recent: byActive.filter(s => !stars.includes(s.address)) }; }
+function headState(s) { const st = sessionState(s); if (st) return st === "working" ? "Working" : "Needs you";
+  const a = ago(s.active_ms); return "Ready" + (a ? " · last active " + (a === "now" ? "just now" : a) : ""); }
+// The reply line in plain words, and its one action: pin this browser, or release the pin when it holds it.
+function replyLine(sp) { if (!sp) return { text: "Checking where replies play…", action: "" };
+  const where = sp.mine ? "Replies play in this browser" : sp.name ? "Replies play on " + sp.name
+              : sp.pinned ? "Replies play on another device" : "Replies play on the device you last talked from";
+  return { text: where + (sp.pinned ? ", pinned for every session" : ""), action: sp.pinned && sp.mine ? "Release pin" : "Play replies here" }; }
+// One speaking tab per browser: every tab of a browser is the same device, so each is sent every line to read. Only the tab that
+// holds the lock plays sound; the others show the same things and can type and talk. Without Web Locks (an old browser, or a page
+// that is not in a secure context) there is no way to tell the tabs apart, so the tab is a speaking tab, as it was before.
+function tabLine(speakingTab) { return speakingTab !== false ? null : { text: "Another tab of this browser is speaking", action: "Speak in this tab" }; }
+function shouldPlay(speakingTab, item) { return !!speakingTab && !!item; }
+function readStars() { try { const v = JSON.parse(store.get("voice-stars") || "[]"); return Array.isArray(v) ? v.filter(x => typeof x === "string") : []; } catch { return []; } }
+function saveStars(list) { store.set("voice-stars", JSON.stringify(list)); }
+// The list's two views, remembered in this browser: "recent" (Starred, then Recent) or "tree" (by machine, as an outline).
+function railView(v) { return v === "tree" ? "tree" : "recent"; }
+let railMode = railView(store.get("voice-rail-view"));
+// The Tree view: one group per machine, this machine first, then the others by name. Under a machine each session, with the
+// sessions it started under it one level deeper per generation (parent: the address of its nearest listed ancestor, from
+// /api/sessions); siblings most recently active first. A parent not in the machine's list, or a loop, puts a session at the top.
+function sessionTree(list) { const byActive = [...list].sort((x, y) => (y.active_ms || 0) - (x.active_ms || 0)), groups = new Map();
+  for (const s of byActive) { const local = !String(s.address).includes("/"), k = local ? "" : "@" + s.machine;
+    if (!groups.has(k)) groups.set(k, { machine: s.machine, local, sessions: [] }); groups.get(k).sessions.push(s); }
+  const order = [...groups.values()].sort((a, b) => a.local !== b.local ? (a.local ? -1 : 1) : String(a.machine).localeCompare(String(b.machine)));
+  return order.map(g => { const here = new Set(g.sessions.map(s => s.address)), kids = new Map(), entries = [], seen = new Set();
+    const top = s => !s.parent || s.parent === s.address || !here.has(s.parent);
+    for (const s of g.sessions) if (!top(s)) { if (!kids.has(s.parent)) kids.set(s.parent, []); kids.get(s.parent).push(s); }
+    const walk = (s, depth) => { if (seen.has(s.address)) return; seen.add(s.address); entries.push({ session: s, depth }); for (const c of kids.get(s.address) || []) walk(c, depth + 1); };
+    for (const s of g.sessions) if (top(s)) walk(s, 0);
+    for (const s of g.sessions) walk(s, 0); // what a loop left out
+    return { machine: g.machine, entries }; }); }
+// The small line in the Tree view: the group heading names the machine, so the folder a title leaves out, else the last-active time.
+function treePlace(s) { return s.title && !s.name && s.folder ? s.folder : ago(s.active_ms); }
+// One entry. depth is set in the Tree view: indented, marked as started by the session above; on a narrow screen, where the
+// group headings are hidden, its small line names the machine instead of the time.
+function entryFor(s, starred, depth) {
+  const tree = depth !== undefined;
+  const b = document.createElement("button"); b.type = "button"; b.className = "entry"; b.dataset.address = s.address;
+  const mark = document.createElement("span"); mark.className = "mark"; mark.setAttribute("aria-hidden", "true"); mark.textContent = starred ? "★ " : "";
+  const small = document.createElement("small"), place = document.createElement("span"), state = document.createElement("span");
+  place.textContent = tree ? treePlace(s) : sessionPlace(s); place.className = "place"; state.className = "state";
+  if (tree) { const tm = document.createElement("span"); tm.className = "tm"; tm.textContent = s.machine; small.append(tm); } // narrow: the machine instead of the time
+  small.append(place, state);
+  if (tree && depth > 0) { b.style.setProperty("--depth", String(depth));
+    const br = document.createElement("span"); br.className = "branch"; br.setAttribute("aria-hidden", "true"); br.textContent = "↳ "; b.append(br); }
+  b.append(mark, sessionName(s));
+  if (starred) { const sr = document.createElement("span"); sr.className = "sr"; sr.textContent = ", starred"; b.append(sr); }
+  if (tree && depth > 0) { const up = sessionList.find(x => x.address === s.parent), sr = document.createElement("span"); sr.className = "sr";
+    sr.textContent = up ? ", started by " + sessionName(up) : ""; b.append(sr); }
+  b.append(small);
+  b.onclick = () => { if (b.dataset.address !== current) openSession(b.dataset.address); };
+  return b;
+}
+function groupFor(title, entries) {
+  const g = document.createElement("div"), h = document.createElement("h2"), l = document.createElement("div");
+  g.className = "group"; h.textContent = title; l.className = "list"; l.append(...entries); g.append(h, l);
+  return g;
+}
+function renderRail() {
+  const stars = readStars(), groups = [];
+  if (railMode === "tree") {
+    for (const g of sessionTree(sessionList)) groups.push(groupFor(g.machine, g.entries.map(({ session, depth }) => entryFor(session, stars.includes(session.address), depth))));
+  } else {
+    const { starred, recent } = splitSessions(sessionList, stars);
+    if (starred.length) groups.push(groupFor("Starred", starred.map(s => entryFor(s, true))));
+    if (recent.length || !sessionList.length) groups.push(groupFor("Recent", recent.map(s => entryFor(s, false))));
+  }
+  if (!sessionList.length) { const p = document.createElement("p"); p.className = "empty"; p.textContent = "No agent sessions found."; groups.push(p); }
+  $("groups").replaceChildren(...groups);
+  $("rail").classList.toggle("tree", railMode === "tree");
+  $("view-recent").setAttribute("aria-pressed", railMode === "recent" ? "true" : "false");
+  $("view-tree").setAttribute("aria-pressed", railMode === "tree" ? "true" : "false");
+  paintRail();
+}
+function setRailView(v) { railMode = railView(v); store.set("voice-rail-view", railMode); renderRail(); }
+$("view-recent").onclick = () => setRailView("recent");
+$("view-tree").onclick = () => setRailView("tree");
+// The two buttons as one switch on a keyboard too: the arrow keys, Home and End move to the other view and choose it.
+$("views").addEventListener("keydown", e => { const to = { ArrowLeft: "recent", Home: "recent", ArrowRight: "tree", End: "tree" }[e.key]; if (!to) return;
+  e.preventDefault(); setRailView(to); $("view-" + to).focus(); });
+// The selected entry and each entry's state, without rebuilding the list (a focused entry keeps its focus).
+function paintRail() {
+  for (const b of document.querySelectorAll(".entry")) {
+    const s = sessionList.find(x => x.address === b.dataset.address); if (!s) continue;
+    if (b.dataset.address === current) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+    const st = workingOn.has(s.address) ? "working" : sessionState(s), el = b.querySelector(".state");
+    el.textContent = st ? " · " + st : ""; el.classList.toggle("needs", st === "needs you");
+  }
+}
+function paintHead() {
+  const s = sessionList.find(x => x.address === current);
+  $("title").textContent = s ? sessionName(s) : "No sessions";
+  $("sub").textContent = s ? s.machine + " · " + (workingOn.has(s.address) ? "Working" : headState(s)) : "Start an agent in Herdr, then refresh.";
+  $("text-label").textContent = s ? "Message " + sessionName(s) : "Message";
+  const starred = !!s && readStars().includes(s.address);
+  $("star").hidden = !s; $("star").setAttribute("aria-pressed", starred ? "true" : "false");
+  $("star").setAttribute("aria-label", starred ? "Remove star" : "Star this session"); $("star").textContent = starred ? "★" : "☆";
+}
+function paintRoute() {
+  const other = tabLine(speaking);
+  if (other) { $("route").textContent = other.text; $("pin").hidden = true; $("speak").textContent = other.action; $("speak").hidden = false; return; }
+  const { text, action } = replyLine(current ? speaker : null);
+  $("speak").hidden = true;
+  $("route").textContent = current ? text : "No session open"; $("pin").textContent = action; $("pin").hidden = !action;
+}
+$("star").onclick = () => { if (!current) return; const stars = readStars();
+  saveStars(stars.includes(current) ? stars.filter(a => a !== current) : [...stars, current]); renderRail(); paintHead(); };
 async function loadSessions() {
-  const keep = $("sess").value || store.get("voice-session");
-  const { sessions, pin } = await api("/api/sessions");
-  paintPin(pin);
-  const groups = new Map();
-  for (const s of sessions) { if (!groups.has(s.machine)) groups.set(s.machine, []); groups.get(s.machine).push(s); }
-  $("sess").replaceChildren(...[...groups].map(([m, list]) => { const g = document.createElement("optgroup"); g.label = m;
-    g.append(...list.map(s => { const o = document.createElement("option"); o.value = s.address; o.textContent = label(s); return o; })); return g; }));
-  if (keep && sessions.some(s => s.address === keep)) $("sess").value = keep;
-  $("talk").disabled = !sessions.length;
-  if ($("sess").value) openSession($("sess").value);
+  const keep = current || store.get("voice-session");
+  const { sessions } = await api("/api/sessions");
+  sessionList = sessions;
+  current = keep && sessions.some(s => s.address === keep) ? keep : sessions[0]?.address ?? ""; // a session that is gone: the most recent one, as before
+  renderRail(); paintHead(); paintRoute();
+  paintTalk(undefined, undefined, !sessions.length);
+  if (current) openSession(current);
 }
 // ---- the voice: one line at a time ------------------------------------------------------------
 // Lines play in the order they arrive. Talking pauses what is playing; sending a message drops the rest, and the message
 // says how far the line being read was heard. Opening another session stops the old one's voice.
 const queue = []; let playing = null, playGen = 0;
 function phoneSpeak(text) { return new Promise(done => { try { if (!text || !window.speechSynthesis) return done(); const u = new SpeechSynthesisUtterance(text); u.onend = u.onerror = done; speechSynthesis.speak(u); } catch { done(); } }); }
-function enqueue(item) { queue.push(item); if (!playing) next(); }
+function enqueue(item) { if (!shouldPlay(speaking, item)) return; queue.push(item); if (!playing) next(); } // a line that came while another tab speaks is not kept
 async function next() {
   const item = queue.shift(); if (!item) { playing = null; return; }
   const gen = playGen;
@@ -153,6 +371,7 @@ function stopVoice(t) { // t: only that session's lines; nothing: everything
   if (playing && (!t || playing.thread === t)) { playGen++; try { playing.src?.stop(); } catch {} try { speechSynthesis.cancel(); } catch {} playing = null; if (queue.length) next(); }
 }
 // How far the line being read was heard, from how far it has played: a clip's words are taken to be spread evenly.
+function heardFor(t) { return playing?.thread === t ? heardSoFar() : null; } // a note only for the thread whose reply was being read
 function heardSoFar() {
   if (!playing || !playing.duration || !ctx) return null;
   const words = playing.say.split(/\s+/).filter(Boolean);
@@ -160,9 +379,16 @@ function heardSoFar() {
   if (!n || n >= words.length) return null;
   return words.slice(Math.max(0, n - 8), n).join(" ");
 }
+// The two talk buttons are one control: the large one on a narrow screen, the one beside Send on a wide one. They share
+// every handler, and their text, classes and disabled state are set here and nowhere else.
+const talkButtons = () => [$("talk"), $("talk-small")];
+function paintTalk(text, classes, disabled) { for (const b of talkButtons()) {
+    if (text !== undefined) b.textContent = text;
+    if (classes) for (const [c, on] of Object.entries(classes)) b.classList.toggle(c, on);
+    if (disabled !== undefined) b.disabled = disabled; } }
 const workingOn = new Set(); // sessions with a task in progress; the button reflects the selected one
-function paintBusy(text) { working = workingOn.has($("sess").value); $("stop").hidden = !working; $("talk").textContent = working ? "Hold to steer" : (text || "Hold to talk"); }
-function setBusy(b, text, t = $("sess").value) { if (b) workingOn.add(t); else workingOn.delete(t); paintBusy(text); }
+function paintBusy(text) { working = workingOn.has(current); $("stop").hidden = !working; paintTalk(working ? "Hold to steer" : (text || "Hold to talk")); paintRail(); paintHead(); }
+function setBusy(b, text, t = current) { if (b) workingOn.add(t); else workingOn.delete(t); paintBusy(text); }
 // Words while you talk: while the button is held, the recording so far is transcribed about once a second and shown in a
 // faded bubble. On release the whole clip is transcribed once more and that text is what gets sent.
 const LIVE = !/[#&]nolive\b/.test(location.hash); // on by default; add #nolive to the address to switch it off
@@ -176,12 +402,15 @@ function liveTick(t, gen) {
     .catch(() => {}).finally(() => { liveBusy = false; });
 }
 function dropLive() { live?.remove(); live = null; }
-async function hear(blob, t) { // speech to text first, so your words show at once, before the agent has answered
+// Returns {words}, or {end} when nothing is to be sent: "quick" (nothing said) or "dropped" (the guard's phantom words, a failed clip).
+async function hear(blob, t, paused) { // speech to text first, so your words show at once, before the agent has answered
   let h; try { h = await api("/api/hear?t=" + encodeURIComponent(t), { method: "POST", headers: { "content-type": blob.type || "audio/mp4" }, body: blob }); } catch (e) { dropLive(); throw e; }
-  if (!h.heard) { dropLive(); add("err", h.error || "I didn't catch anything.", t); return null; }
-  const d = live || add("me", "", t); live = null; d.style.opacity = ""; d.textContent = h.heard; return h.heard;
+  if (!h.heard) { dropLive(); const quick = nothingSaid(h);
+    if (quick && paused) add("sys", "Skipped.", t); else add("err", h.error || "I didn't catch anything.", t); // a skip is no error
+    return { end: quick ? "quick" : "dropped" }; }
+  const d = live || add("me", "", t); live = null; d.style.opacity = ""; d.textContent = h.heard; return { words: h.heard };
 }
-$("stop").onclick = async () => { const t = $("sess").value; stopVoice(t);
+$("stop").onclick = async () => { const t = current; stopVoice(t);
   try { const j = await api("/api/stop?t=" + encodeURIComponent(t), { method: "POST" }); add("sys", j.stopped ? "Stopped." : (j.error || "Could not stop it."), t); } catch (e) { add("err", e.message, t); } };
 // A permission request: what is asked, in full, with Allow and Deny when it can be answered from here. A tap, never a
 // spoken word, so a misheard word cannot approve a command. The card shows exactly the request an Allow names.
@@ -222,7 +451,7 @@ async function follow(t) {
   setBusy(false, undefined, t);
 }
 let picture = null; // {name, data} waiting to go with the next message
-async function send(text, spoken, t = $("sess").value, interrupted = heardSoFar()) {
+async function send(text, spoken, t = current, interrupted = heardFor(t)) {
   store.set("voice-session", t);
   stopVoice(t); // sending drops the rest of the reply being read
   resumeVoice();
@@ -244,53 +473,66 @@ async function send(text, spoken, t = $("sess").value, interrupted = heardSoFar(
     if (j.status === "working") await follow(t);
   } catch (e) { add("err", e.message, t); }
 }
-function pauseVoice() { try { if (ctx && ctx.state === "running") ctx.suspend(); } catch {} try { speechSynthesis.pause(); } catch {} }
-function resumeVoice() { try { ctx?.resume(); } catch {} try { speechSynthesis.resume(); } catch {} }
-// The reply stays paused while the words are turned into text; it goes on if nothing was heard, and is dropped once sent.
-async function sendSpoken(blob, at) {
-  const t = $("sess").value;
-  $("talk").textContent = "Listening to that…";
-  try { const words = await hear(blob, t); if (words) await send(words, true, t, at); } catch (e) { add("err", e.message, t); }
-  resumeVoice(); paintBusy();
+function pauseVoice() { if (!speaking) return; try { if (ctx && ctx.state === "running") ctx.suspend(); } catch {} try { speechSynthesis.pause(); } catch {} }
+function resumeVoice() { try { ctx?.resume(); } catch {} if (!speaking) return; try { speechSynthesis.resume(); } catch {} }
+// How a recording ended decides what becomes of the reply it paused (CONTRACT.md, "Which device speaks"): sent drops the rest
+// (send does that), a cancel, a failure or a clip the guard dropped resumes it, a quick press with nothing said skips it.
+function afterTalk(end, paused) { return end === "sent" ? "drop" : end === "quick" && paused ? "skip" : "resume"; }
+const nothingSaid = h => h.dropped ? h.dropped === "nearSilent" : h.error === "I didn't catch anything."; // no words at all, as /api/hear says it
+// A skip stops the paused reply for good: the server counted its line heard when it was handed over, so nothing is reported.
+function skipVoice(line) { if (!line || playing !== line) return resumeVoice(); // it had already ended
+  playGen++; try { playing.src?.stop(); } catch {} try { speechSynthesis.cancel(); } catch {} playing = null; resumeVoice(); next(); }
+function endTalk(end, talk) { const a = afterTalk(end, !!talk?.line); if (a === "skip") skipVoice(talk.line); else if (a === "resume") resumeVoice(); }
+// The reply stays paused while the words are turned into text; it is skipped or goes on if nothing was sent, and dropped once sent.
+async function sendSpoken(blob, talk) {
+  const t = current, paused = !!talk.line;
+  paintTalk("Listening to that…");
+  let end = "dropped"; // an error leaves the reply to go on
+  try { const h = await hear(blob, t, paused); if (h.words) { end = "sent"; await send(h.words, true, t, talk.thread === t ? talk.at : null); } else end = h.end; } catch (e) { add("err", e.message, t); }
+  endTalk(end, talk); paintBusy();
 }
 async function start(e) {
   e.preventDefault(); if (recording) return; holding = true;
-  try { if (e.pointerId !== undefined) $("talk").setPointerCapture(e.pointerId); } catch {} // keep the finger's moves and its release, wherever it goes
+  try { if (e.pointerId !== undefined) e.currentTarget.setPointerCapture(e.pointerId); } catch {} // keep the finger's moves and its release, wherever it goes
+  let talk = { line: null }; // set when the recording starts; what the end of the recording does to the reply is in endTalk
   try {
     ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
-    heldAt = heardSoFar(); // how far the line being read had got when the person started talking
+    talk = { line: playing, thread: playing?.thread, at: heardSoFar() }; // the reply being read, and how far it had got when the person started talking
     pauseVoice(); // talking over a reply pauses it
     stream = stream || await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (!holding) { resumeVoice(); return; } // let go while the microphone question was showing
+    if (!holding) { endTalk("cancel", talk); return; } // let go while the microphone question was showing
     chunks = []; rec = new MediaRecorder(stream);
     rec.ondataavailable = ev => ev.data.size && chunks.push(ev.data);
     rec.onstop = async () => { const blob = new Blob(chunks, { type: rec.mimeType });
       if (cancelled || Date.now() - began < 500 || blob.size <= 2500) {
-        dropLive(); add("sys", cancelled ? "Cancelled. Nothing was sent." : "Hold the button while you talk. Nothing was sent."); cancelled = false;
-        resumeVoice(); paintBusy(); return;
+        const end = cancelled ? "cancel" : "quick"; // a clip too short is a quick press: with a reply paused it skips that reply
+        dropLive(); add("sys", cancelled ? "Cancelled. Nothing was sent." : afterTalk(end, !!talk.line) === "skip" ? "Skipped." : "Hold the button while you talk. Nothing was sent."); cancelled = false;
+        endTalk(end, talk); paintBusy(); return;
       }
-      sendSpoken(blob, heldAt); };
-    dropLive(); const gen = ++liveGen, t = $("sess").value;
+      sendSpoken(blob, talk); };
+    dropLive(); const gen = ++liveGen, t = current;
     if (LIVE) rec.start(1000); else rec.start(); recording = true; away = false; began = Date.now();
-    clearInterval(liveTimer); if (LIVE) liveTimer = setInterval(() => liveTick(t, gen), 1000); $("talk").classList.add("rec"); $("talk").textContent = "Listening… (slide up to cancel)";
-  } catch (err) { resumeVoice(); add("err", "Microphone not available: " + err.message); }
+    clearInterval(liveTimer); if (LIVE) liveTimer = setInterval(() => liveTick(t, gen), 1000); paintTalk("Listening… (slide up to cancel)", { rec: true });
+  } catch (err) { endTalk("failed", talk); add("err", "Microphone not available: " + err.message); }
 }
 // Cancelling: while holding, slide the finger away from the button and let go, and nothing is sent. On a keyboard, Esc while
 // holding the space bar does the same. A hold the system interrupts is cancelled too, not sent.
-let cancelled = false, away = false, began = 0, holding = false, heldAt = null;
+let cancelled = false, away = false, began = 0, holding = false;
 function stop(e, cancel = false) { e.preventDefault(); holding = false; if (!recording) return; recording = false; clearInterval(liveTimer); liveGen++;
-  $("talk").classList.remove("rec", "away"); away = false; cancelled = cancel; rec.stop(); }
-$("talk").addEventListener("pointerdown", start);
-$("talk").addEventListener("pointermove", e => { if (!recording) return; const r = $("talk").getBoundingClientRect();
-  const out = e.clientX < r.left - 40 || e.clientX > r.right + 40 || e.clientY < r.top - 70 || e.clientY > r.bottom + 40;
-  if (out !== away) { away = out; $("talk").classList.toggle("away", out); $("talk").textContent = out ? "Let go to cancel" : "Listening… (slide up to cancel)"; } });
-$("talk").addEventListener("pointerup", e => stop(e, away));
-$("talk").addEventListener("pointercancel", e => stop(e, true));
+  paintTalk(undefined, { rec: false, away: false }); away = false; cancelled = cancel; rec.stop(); }
+for (const b of talkButtons()) { // the same handlers on both talk buttons
+  b.addEventListener("pointerdown", start);
+  b.addEventListener("pointermove", e => { if (!recording) return; const r = e.currentTarget.getBoundingClientRect();
+    const out = e.clientX < r.left - 40 || e.clientX > r.right + 40 || e.clientY < r.top - 70 || e.clientY > r.bottom + 40;
+    if (out !== away) { away = out; paintTalk(out ? "Let go to cancel" : "Listening… (slide up to cancel)", { away: out }); } });
+  b.addEventListener("pointerup", e => stop(e, away));
+  b.addEventListener("pointercancel", e => stop(e, true));
+  b.addEventListener("contextmenu", e => e.preventDefault());
+}
 const typing = () => ["INPUT","SELECT","TEXTAREA"].includes(document.activeElement?.tagName);
 addEventListener("keydown", e => { if (e.code === "Space" && !e.repeat && !typing() && !$("talk").hidden) start(e); else if (e.code === "Space" && !typing()) e.preventDefault(); });
 addEventListener("keyup", e => { if (e.code === "Space" && !typing()) stop(e); });
 addEventListener("keydown", e => { if (e.code === "Escape" && recording) stop(e, true); });
-$("talk").addEventListener("contextmenu", e => e.preventDefault());
 // The text box takes several lines: Enter sends (so does the Send button), Shift+Enter makes a new line. An Enter that
 // only confirms a word being composed (Chinese and other input methods) sends nothing.
 // A typed line that starts with "/" is passed to the agent as a slash command.
@@ -307,10 +549,13 @@ $("picture").onchange = () => { const f = $("picture").files[0]; $("picture").va
   if (f.size > 8 * 1024 * 1024) { add("err", "That picture is too large (8 MB at most)."); return; }
   const r = new FileReader(); r.onload = () => { picture = { name: f.name, data: String(r.result).split(",")[1] }; $("attach").setAttribute("aria-pressed", "true"); add("sys", "A picture will go with your next typed message."); };
   r.readAsDataURL(f); };
-function openSession(t) { stopVoice(); store.set("voice-session", t); for (const [k, d] of logs) d.hidden = k !== t; logFor(t).hidden = false; paintBusy(); loadHistory(t); checkAsk(t); }
-$("sess").addEventListener("change", () => openSession($("sess").value));
-$("pin").onclick = async () => { try { const { pin } = await api("/api/pin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: !pinMine }) });
-  paintPin(pin); add("sys", pin.mine ? "Pinned: this device speaks for every session, whatever you talk from." : "Released: the device you last talked from speaks."); } catch (e) { add("err", e.message); } };
+function openSession(t) { current = t; stopVoice(); store.set("voice-session", t); for (const [k, d] of logs) d.hidden = k !== t; logFor(t).hidden = false;
+  speaker = null; paintRoute(); paintBusy(); loadHistory(t); checkAsk(t); }
+// "Play replies here" pins this browser for every session; "Release pin" gives the voice back to the device last talked from.
+$("pin").onclick = async () => { const on = !(speaker?.pinned && speaker?.mine);
+  try { const { pin } = await api("/api/pin", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on }) });
+    speaker = pin.mine ? { mine: true, name: null, pinned: true } : { mine: false, name: null, pinned: false }; paintRoute(); // released: who that is shows on the next open or refresh
+    add("sys", pin.mine ? "Pinned: this device speaks for every session, whatever you talk from." : "Released: the device you last talked from speaks."); } catch (e) { add("err", e.message); } };
 // The device's stream: the agents' spoken lines in the open session, announcements from any session, and the person's own
 // words sent from another device. The server says which lines this device is to read aloud (play).
 let annOn = store.get("voice-announce") !== "off", streamLast = -1, streamEpoch = 0, streaming = false;
@@ -334,6 +579,23 @@ async function listen() {
 $("ann").onclick = () => { annOn = !annOn; store.set("voice-announce", annOn ? "on" : "off"); annPaint();
   try { ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); ctx.resume(); } catch {}
   add("sys", annOn ? "Announcements on: agents can speak up by themselves on this device while this page is open." : "Announcements off on this device."); };
+// The speaking tab holds one named lock for as long as it is open: the browser lets one tab hold it and frees it when the tab
+// closes or crashes, and the next tab waiting takes over. "Speak in this tab" takes it over (steal); the tab that lost it stops
+// what it is playing at once and waits for the lock again.
+let speaking = navigator.locks ? null : true; // null: not known yet; no Web Locks: a speaking tab, as before
+let waiting = null;                            // the pending wait for the lock, so a take-over can cancel it
+function setSpeaking(on) { speaking = on; if (!on) { stopVoice(); try { ctx?.resume(); } catch {} } paintRoute(); }
+// how: "first" (take it if it is free, else wait), "wait" (queue for it), "steal" (take it from the tab that has it)
+function wantSpeaking(how) {
+  let got = false;
+  const opts = how === "steal" ? { steal: true } : how === "first" ? { ifAvailable: true } : { signal: (waiting = new AbortController()).signal };
+  navigator.locks.request("herdr-voice-speaking-tab", opts, lock => {
+    if (!lock) { setSpeaking(false); wantSpeaking("wait"); return; } // another tab has it
+    got = true; waiting = null; setSpeaking(true); return new Promise(() => {}); // held until the tab closes or the lock is stolen
+  }).catch(() => {}).then(() => { if (got) { setSpeaking(false); wantSpeaking("wait"); } }); // settles after a grant only when the lock is taken away
+}
+if (navigator.locks) wantSpeaking("first");
+$("speak").onclick = () => { if (speaking !== false) return; waiting?.abort(); waiting = null; wantSpeaking("steal"); };
 $("refresh").onclick = () => loadSessions().catch(e => add("err", e.message));
 $("save").onclick = () => { key = $("key").value.trim(); store.set("voice-key", key); $("key").value = ""; boot(); };
 async function pairFromLink() { // opened from a pairing QR code: trade the one-time code for the key

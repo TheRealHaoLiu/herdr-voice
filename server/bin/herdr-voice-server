@@ -1,5 +1,5 @@
 #!/bin/bash
-# herdr-voice-server start|stop|restart|status|check|run|key|voice <name>|port <number>|mode local|network|pin-home <name>
+# herdr-voice-server start|stop|restart|status|check|run|key|port <number>|mode local|network|pin-home <name>
 # Starts the server by hand, in the background, as an hc terminal. Nothing starts at login.
 set -euo pipefail
 self="$0"; while [ -L "$self" ]; do self="$(readlink "$self")"; done
@@ -46,19 +46,25 @@ case "${1:-}" in
       hc wait herdr-voice-server --output "herdr-voice ready" --timeout 20 >/dev/null 2>&1 || true
     fi
     up herdr-voice-server && echo "Running: $(where)" || { echo "It did not come up. See: hc read herdr-voice-server" >&2; exit 1; } ;;
-  run)  # foreground: the server plus the home check that stops it. `start` runs this in an hc terminal.
+  run)  # foreground: the server plus the home check that stops it. `start` runs this in an hc terminal; the Mac helper runs
+        # it as its child. It ends as soon as the server ends, with the server's own exit status.
     needs
     home_ok || { echo "the network mode is on and this is not the home network: refusing to run" >&2; exit 1; }
     "$dir/bin/setup"
     cd "$dir"; bun run server.ts & pid=$!
-    trap 'kill "$pid" 2>/dev/null' EXIT
+    checker=""
+    if [ "$mode" = network ]; then   # the home check runs beside the server (the local mode has none)
+      ( s=""; trap 'kill $s 2>/dev/null; exit 0' TERM; misses=0
+        while :; do
+          sleep "${HERDR_VOICE_CHECK_SECS:-30}" & s=$!; wait "$s" || true
+          if home_ok; then misses=0; else misses=$((misses + 1)); fi
+          if [ "$misses" -ge 2 ]; then echo "left the home network: stopping"; kill "$pid" 2>/dev/null; exit 0; fi
+        done ) & checker=$!
+    fi
+    trap 'kill "$pid" $checker 2>/dev/null' EXIT
     trap 'exit 0' INT TERM
-    misses=0
-    while kill -0 "$pid" 2>/dev/null; do
-      sleep "${HERDR_VOICE_CHECK_SECS:-30}" & wait $! || true
-      if home_ok; then misses=0; else misses=$((misses + 1)); fi
-      if [ "$misses" -ge 2 ]; then echo "left the home network: stopping"; break; fi
-    done ;;
+    code=0; wait "$pid" || code=$?
+    exit "$code" ;;
   stop) drop herdr-voice-server; echo "Stopped." ;;
   restart) "$self" stop >/dev/null; sleep 1; "$self" start ;;
   status)
@@ -66,18 +72,15 @@ case "${1:-}" in
     elif answering; then echo "Server: something is answering at https://127.0.0.1:$port/, not started by this command"
     else echo "Server: stopped"; fi
     if [ "$mode" = local ]; then echo "Network mode: off (this machine only)"; else echo "Network mode: on"; fi
-    if [ "$mode" = local ]; then :; elif [ ! -s "$state/home" ]; then echo "Home check: none set"; elif at_home; then echo "Home check: home"; else echo "Home check: not home (the server will not run here)"; fi
-    echo "Voice: $(cat "$state/voice" 2>/dev/null || echo am_echo)" ;;
+    if [ "$mode" = local ]; then :; elif [ ! -s "$state/home" ]; then echo "Home check: none set"; elif at_home; then echo "Home check: home"; else echo "Home check: not home (the server will not run here)"; fi ;;
   check) check ;;
   mode) [ "${2:-}" = local ] || [ "${2:-}" = network ] || { echo "usage: herdr-voice-server mode local|network  (now: $mode)" >&2; exit 2; }
     mkdir -p "$state"; echo "$2" > "$state/mode"
     if [ "$2" = network ]; then echo "Network mode on. Restart the server; a certificate that also names this computer's network address is made if needed."
     else echo "Network mode off: after a restart the server listens on this machine only."; fi ;;
   key) if have pbcopy; then pbcopy < "$state/psk"; echo "Access key copied to the clipboard."; else echo "No clipboard command here; the key is in $state/psk." >&2; exit 1; fi ;;
-  voice) [[ "${2:-}" =~ ^[a-z]{2}_[a-z0-9_]{2,30}$ ]] || { echo "usage: herdr-voice-server voice <name, e.g. am_echo>" >&2; exit 2; }
-    echo "$2" > "$state/voice"; echo "Voice set to $2." ;;
   port) [[ "${2:-}" =~ ^[0-9]{4,5}$ ]] && [ "$2" -ge 1024 ] && [ "$2" -le 65534 ] || { echo "usage: herdr-voice-server port <number from 1024 to 65534>  (now: $port)" >&2; exit 2; }
     mkdir -p "$state"; echo "$2" > "$state/port"
     echo "Port set to $2 (certificate download on $(( $2 + 1 ))). Restart the server; each device then needs the new address and the access key again." ;;
-  *) echo "usage: herdr-voice-server start|stop|restart|status|check|run|key|voice <name>|port <number>|mode local|network|pin-home <name>" >&2; exit 2 ;;
+  *) echo "usage: herdr-voice-server start|stop|restart|status|check|run|key|port <number>|mode local|network|pin-home <name>" >&2; exit 2 ;;
 esac

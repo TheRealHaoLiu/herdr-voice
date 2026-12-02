@@ -59,7 +59,34 @@ describe("sessions", () => {
     expect(by["t7"]).toMatchObject({ machine: "This machine", name: "build", status: "idle", folder: "build", can_now: true });
     expect(by["box/t3"]).toMatchObject({ machine: "box", name: "deploy" });
     expect(by["t8"].can_now).toBe(false);
+    expect(by["t7"].parent).toBe(null); // started by nobody
     expect(j.device).toBe("page-test1");
+  });
+  test("each session names the nearest listed session above it as its parent, in the same address form", async () => {
+    const idle = JSON.parse(status("idle"));
+    const set = (key: string, f: Record<string, unknown>) => setTerminal(run, key, { cwd: "/w/tree", turn: 0, ...f });
+    await set("local/t20", { name: "lead", ...idle });
+    await set("local/t21", { name: "child", parent: "t20", ...idle });                 // a child of a listed session
+    await set("local/t22", { parent: "t20" });                                         // a plain terminal: not listed
+    await set("local/t23", { name: "grandchild", parent: "t22", ...idle });            // its listed grandparent instead
+    await set("local/t24", { name: "orphan", parent: "t99", ...idle });                // a parent herdr-core does not list
+    await set("local/t26", { name: "loop-a", parent: "t27", ...idle });                // a loop between two listed sessions
+    await set("local/t27", { name: "loop-b", parent: "t26", ...idle });
+    await set("local/t28", { name: "self", parent: "t28", ...idle });                  // its own parent
+    await set("local/t29", { name: "cross", parent: "box/t3", ...idle });              // named on another machine
+    await set("local/t25", { name: "under-loop", parent: "t26", ...idle });            // under a loop member: kept
+    await set("local/t40", { parent: "t41" });                                         // a loop among unlisted terminals
+    await set("local/t41", { parent: "t40" });
+    await set("local/t42", { name: "above-a-loop", parent: "t40", ...idle });
+    await set("box/t31", { name: "gone", parent: "t3", ...idle, state: "exited" });     // not live: passed over
+    await set("box/t30", { name: "remote-child", parent: "t31", ...idle });
+    const { j } = await page("/api/sessions");
+    const parent = Object.fromEntries(j.sessions.map((s: any) => [s.address, s.parent]));
+    expect(parent).toMatchObject({ t20: null, t21: "t20", t23: "t20", t24: null, t26: null, t27: null, t28: null, t29: null, t25: "t26",
+                                   t42: null, "box/t30": "box/t3", "box/t3": null });
+    expect("t22" in parent || "box/t31" in parent).toBe(false);
+    for (const k of ["t20", "t21", "t23", "t24", "t25", "t26", "t27", "t28", "t29", "t42"]) await setTerminal(run, `local/${k}`, { state: "exited" });
+    await setTerminal(run, "box/t30", { state: "exited" });
   });
 });
 
@@ -94,6 +121,8 @@ describe("typed messages go through hear", () => {
     expect(got.length).toBe(1);
     expect(got[0]).toMatchObject({ kind: "progress", address: "t7", text: "All forty tests pass.", who: "agent", play: true, say: "All forty tests pass." });
     expect(typeof got[0].audio).toBe("string"); // voiced by the speech worker
+    const job = worker.jobs.filter(x => x.kind === "tts").at(-1); // the worker reads in its own voice: the job names none
+    expect(job.text).toBe("All forty tests pass."); expect("voice" in job).toBe(false);
     const seq = Number(record(run, "local", "t7").at(-1)![0]);
     expect((await until(() => note(run, "local"), n => n?.threads?.t7?.heard === seq)).threads.t7.heard).toBe(seq);
   });
@@ -301,6 +330,8 @@ describe("which device speaks, heard marks, the pin", () => {
     const again = (await hand("/api/history?t=box/t3")).j;
     expect(again.items.map((x: any) => [x.who, x.text])).toEqual([["me", "check the disks"], ["agent", "Disk one is fine."], ["agent", "Disk two is nearly full."]]);
     expect(again.items[0].device).toBe("handheld-1");
+    expect(again.items[0].deviceName).toBe("Handheld"); // the device's name from the note, for the page's "from" label
+    expect("deviceName" in again.items[1]).toBe(false); // only the person's lines carry one
   });
   test("an announcement reaches every device in any thread, read only by the one that speaks, with the session's name", async () => {
     await page("/api/history?t=t8"); await drain(page, pageLast); await drain(hand, handLast);
@@ -344,6 +375,45 @@ describe("which device speaks, heard marks, the pin", () => {
     const got = await items(page, pageLast);
     expect(got.map(x => [x.text, x.play])).toEqual([["On it.", true]]);
     expect((await until(() => note(run, "local"), n => n?.threads?.t10?.heard === 2)).threads.t10).toMatchObject({ heard: 2, from: "page-test1" });
+  });
+});
+
+describe("where the open session's replies play, and which device a message came from", () => {
+  test("nobody has talked in a thread and nothing is pinned: no device is known", async () => {
+    await setTerminal(run, "local/t11", { name: "fresh", cwd: "/w/fresh", turn: 0, ...JSON.parse(status("idle")) });
+    expect((await note(run, "local")).pin?.device ?? null).toBe(null);
+    expect((await page("/api/history?t=t11")).j.speaker).toEqual({ mine: false, name: null, pinned: false });
+  });
+  test("the device the person last talked from: it is told it speaks, another device is told its name", async () => {
+    await hand("/api/say?t=t11", { body: { text: "start here" } });
+    expect((await hand("/api/history?t=t11")).j.speaker).toEqual({ mine: true, name: "Handheld", pinned: false });
+    const h = (await page("/api/history?t=t11")).j;
+    expect(h.speaker).toEqual({ mine: false, name: "Handheld", pinned: false });
+    expect(h.items.at(-1)).toMatchObject({ who: "me", device: "handheld-1", deviceName: "Handheld", text: "start here" });
+  });
+  test("a pinned device speaks for every session, and the answer says the pin decides", async () => {
+    expect((await page("/api/pin", { body: { on: true } })).j.pin).toEqual({ device: "page-test1", mine: true });
+    expect((await page("/api/history?t=t11")).j.speaker).toEqual({ mine: true, name: "Web page", pinned: true });
+    expect((await hand("/api/history?t=t11")).j.speaker).toEqual({ mine: false, name: "Web page", pinned: true });
+    expect((await hand("/api/history?t=t7")).j.speaker).toEqual({ mine: false, name: "Web page", pinned: true }); // every session
+    await page("/api/pin", { body: { on: false } });
+    expect((await hand("/api/history?t=t11")).j.speaker).toEqual({ mine: true, name: "Handheld", pinned: false });
+  });
+  test("a pinned device that is offline is still named; one the note has no name for is not", async () => {
+    const n = await note(run, "local");
+    n.pin = { device: "phone-2", at: Date.now() }; n.devices["phone-2"] = { name: "Phone", seen: Date.now() - 3600000 };
+    await stub(run, "setdoc", "local", JSON.stringify(n));
+    expect((await page("/api/history?t=t11")).j.speaker).toEqual({ mine: false, name: "Phone", pinned: true });
+    n.pin = { device: "ghost-1", at: Date.now() };
+    await stub(run, "setdoc", "local", JSON.stringify(await note(run, "local").then(x => ({ ...x, pin: n.pin }))));
+    expect((await page("/api/history?t=t11")).j.speaker).toEqual({ mine: false, name: null, pinned: true });
+    await page("/api/pin", { body: { on: false } });
+  });
+  test("the person's words from another device come on the stream with that device's name", async () => {
+    await page("/api/history?t=t11"); await drain(page, pageLast);
+    await hand("/api/say?t=t11", { body: { text: "and this too" } });
+    const p = await items(page, pageLast);
+    expect(p[0]).toMatchObject({ kind: "me", who: "me", text: "and this too", deviceName: "Handheld", play: false });
   });
 });
 
