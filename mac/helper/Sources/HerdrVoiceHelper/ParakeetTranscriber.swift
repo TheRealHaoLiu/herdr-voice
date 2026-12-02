@@ -44,6 +44,13 @@ actor ParakeetTranscriber: Transcriber {
         }
     }
 
+    /// For the server's jobs: waits while the model loads (starting the load if nothing has yet), so a clip that comes
+    /// early is transcribed once the model is there. A load that failed is not tried again here; the job then fails in words.
+    func readyForJobs() async {
+        if case .failed = state { return }
+        await prepare()
+    }
+
     func transcribe(_ samples: [Float]) async throws -> String {
         guard let asr else { throw SpeechModelError(state: state) }
         var audio = samples
@@ -51,6 +58,16 @@ actor ParakeetTranscriber: Transcriber {
         var decoder = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
         let result = try await asr.transcribe(audio, decoderState: &decoder)
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// The server's jobs' way to the model: wait for it to be loaded, then take a turn on the shared model.
+struct LoadedFirst: Transcriber {
+    let model: ParakeetTranscriber
+    let lane: Transcriber
+    func transcribe(_ samples: [Float]) async throws -> String {
+        await model.readyForJobs()
+        return try await lane.transcribe(samples)
     }
 }
 

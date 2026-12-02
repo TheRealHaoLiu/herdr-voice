@@ -62,6 +62,19 @@ public struct HCConnect: Sendable {
         public var errorDescription: String? { "herdr-core said: \(message)" }
     }
 
+    /// herdr-core could not be asked at all: `hc` is not installed, or `hc connect` ended or stayed silent before answering
+    /// (what it does when herdr-core is not running). `HerdrReach` reads these as "Herdr is not running".
+    public enum Unreachable: Error, Equatable, LocalizedError {
+        case notFound
+        case noAnswer(String)
+        public var errorDescription: String? {
+            switch self {
+            case .notFound: return "hc (herdr-core) was not found"
+            case .noAnswer(let method): return "herdr-core did not answer \(method)"
+            }
+        }
+    }
+
     /// The program and arguments that open a channel (`hc connect`).
     public var argv: [String]
     public var searchPath: String
@@ -75,7 +88,7 @@ public struct HCConnect: Sendable {
 
     public func call(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
         let runner = LocalRunner(searchPath: searchPath, overrides: overrides)
-        guard let first = argv.first, let path = runner.locate(first) else { throw CommandError("hc (herdr-core) was not found") }
+        guard let first = argv.first, let path = runner.locate(first) else { throw Unreachable.notFound }
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = searchPath
         for (k, v) in overrides { env[k] = v }
@@ -97,7 +110,9 @@ public struct HCConnect: Sendable {
         let inp = Pipe(), out = Pipe()
         p.standardInput = inp; p.standardOutput = out; p.standardError = FileHandle.nullDevice
         let lines = LineReader(out.fileHandleForReading)
-        try p.run()
+        // a channel that has already ended makes the write fail with an error, not a SIGPIPE that would end the helper
+        _ = fcntl(inp.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        do { try p.run() } catch { throw Unreachable.noAnswer(calls.first?.0 ?? "hello") }
         defer {
             try? inp.fileHandleForWriting.close()
             if p.isRunning { p.terminate() }
@@ -108,9 +123,10 @@ public struct HCConnect: Sendable {
         for (n, call) in calls.enumerated() {
             let id = n + 1
             let req = JSONValue.object(["jsonrpc": "2.0", "id": .int(Int64(id)), "method": .string(call.0), "params": .object(call.1)])
-            try inp.fileHandleForWriting.write(contentsOf: try JSONEncoder().encode(req) + Data("\n".utf8))
+            let bytes = try JSONEncoder().encode(req) + Data("\n".utf8)
+            do { try inp.fileHandleForWriting.write(contentsOf: bytes) } catch { throw Unreachable.noAnswer(call.0) }
             while true {
-                guard let line = lines.next(until: deadline) else { throw CommandError("herdr-core did not answer \(call.0)") }
+                guard let line = lines.next(until: deadline) else { throw Unreachable.noAnswer(call.0) }
                 guard let msg = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)), msg["id"]?.int == Int64(id) else { continue }
                 if let e = msg["error"], e.object != nil {
                     throw RPCFailure(kind: e["data"]?["kind"]?.string ?? "error", message: e["message"]?.string ?? "error")

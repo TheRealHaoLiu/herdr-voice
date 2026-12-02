@@ -22,7 +22,8 @@ let package = Package(
             name: "HerdrVoiceHelperKit",
             dependencies: [.product(name: "HerdrVoiceCore", package: "Core")]
         ),
-        // The app shell: the menu-bar item, the talk key, the microphone, Parakeet and the system voice.
+        // The app shell: the floating panel, its menu and the settings window, the talk key, the microphone, Parakeet and
+        // the system voice.
         .executableTarget(
             name: "HerdrVoiceHelper",
             dependencies: [

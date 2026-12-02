@@ -20,17 +20,23 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(s, .on)
     }
 
-    func testAVoiceJobIsAnsweredWithAudioInTheVoiceAskedForOrTheDefault() async throws {
+    func testAVoiceJobIsAnsweredWithAudioAndTheVoiceNamedIsIgnored() async throws {
         let server = FakeSpeechServer([.job(SpeechJob(id: "j1", kind: .tts(text: "All tests pass.", voice: "bm_george"))),
                                        .job(SpeechJob(id: "j2", kind: .tts(text: "Done.", voice: nil)))])
         let voice = FakeTextToSpeech()
-        let worker = SpeechWorker(server: server, transcriber: CountingTranscriber(""), voice: voice)
+        let lines = Locked<[String]>([])
+        let worker = SpeechWorker(server: server, transcriber: CountingTranscriber(""), voice: voice,
+                                  onJob: { l in lines.with { $0.append(l) } })
         await worker.step(); await worker.step()
         XCTAssertEqual(server.answers.map(\.id), ["j1", "j2"])
         guard case .audio(let a)? = server.answers.first?.answer else { return XCTFail("no audio: \(server.answers)") }
         XCTAssertEqual(String(decoding: a.prefix(4), as: UTF8.self), "RIFF")
-        XCTAssertEqual(voice.asked.map(\.voice), ["bm_george", "am_echo"])
-        XCTAssertEqual(voice.asked.map(\.text), ["All tests pass.", "Done."])
+        XCTAssertEqual(voice.asked, ["All tests pass.", "Done."], "the same voice whatever the job names")
+        // one log line per job, its size and result, never its words
+        XCTAssertEqual(lines.get().count, 2)
+        XCTAssertTrue(lines.get()[0].hasPrefix("speech job: tts, 15 chars, "), lines.get()[0])
+        XCTAssertTrue(lines.get()[0].contains(", ok, "))
+        XCTAssertFalse(lines.get().joined().contains("tests pass"))
     }
 
     func testFailedJobsAreAnsweredWithTheReasonAndTheLoopGoesOn() async throws {
@@ -180,13 +186,10 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(try obj(.error("No voice is on this Mac.")), ["id": "x", "error": "No voice is on this Mac."])
     }
 
-    func testVoicesNotOnThisMacFallBackToTheDefault() {
-        let here: Set<String> = ["am_echo", "af_heart"]
-        XCTAssertEqual(VoiceChoice.pick("af_heart", onThisMac: here), "af_heart")
-        XCTAssertEqual(VoiceChoice.pick("bm_george", onThisMac: here), "am_echo")
-        XCTAssertEqual(VoiceChoice.pick(nil, onThisMac: here), "am_echo")
-        XCTAssertEqual(VoiceChoice.pick("bm_george", onThisMac: ["af_heart"]), "af_heart")
-        XCTAssertNil(VoiceChoice.pick("am_echo", onThisMac: []))
+    func testAFailedJobIsLoggedWithItsReason() {
+        let line = SpeechWorker.logLine(SpeechJob(id: "a", kind: .stt(wav: wav(tone(seconds: 2)))), .error("The clip is not a WAV file."),
+                                        seconds: 0.3)
+        XCTAssertEqual(line, "speech job: stt, 2.0 s of sound, 0.3 s, failed: The clip is not a WAV file.")
     }
 
     func testClipsAreReadAsSixteenKilohertzMono() throws {
@@ -214,6 +217,17 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(HelperCommandLine.parse(["--server-state", "/s", "--speech-worker"]), .speechWorker(serverState: "/s"))
         guard case .wrong = HelperCommandLine.parse(["--speech-worker", "--server-state"]) else { return XCTFail() }
         guard case .wrong = HelperCommandLine.parse(["--speech-worker", "--talk"]) else { return XCTFail() }
+    }
+
+    func testTheIndicatorPicturesCommandLine() {
+        XCTAssertEqual(HelperCommandLine.parse(["--indicator-pictures", "/p"]), .indicatorPictures(folder: "/p"))
+        XCTAssertEqual(HelperCommandLine.parse(["--indicator-pictures", "pictures"]), .indicatorPictures(folder: "pictures"))
+        for wrong in [["--indicator-pictures"], ["--indicator-pictures", "--speech-worker"], ["--indicator-pictures", ""],
+                      ["--indicator-pictures", "/p", "--speech-worker"], ["--speech-worker", "--indicator-pictures", "/p"],
+                      ["--indicator-pictures", "/p", "extra"], ["-NSDocumentRevisionsDebugMode", "YES", "--indicator-pictures", "/p"]] {
+            guard case .wrong(let why) = HelperCommandLine.parse(wrong) else { return XCTFail("\(wrong) was taken") }
+            XCTAssertTrue(why.hasSuffix(HelperCommandLine.usage), why)
+        }
     }
 
     // MARK: helpers
@@ -292,11 +306,11 @@ final class FakeSpeechServer: SpeechServer, @unchecked Sendable {
 
 /// Words to "sound": a WAV-shaped file. `failFor` holds texts it cannot read.
 final class FakeTextToSpeech: TextToSpeech, @unchecked Sendable {
-    private let _asked = Locked<[(text: String, voice: String)]>([])
+    private let _asked = Locked<[String]>([])
     var failFor: Set<String> = []
-    var asked: [(text: String, voice: String)] { _asked.get() }
-    func wav(_ text: String, voice: String) async throws -> Data {
-        _asked.with { $0.append((text, voice)) }
+    var asked: [String] { _asked.get() }
+    func wav(_ text: String) async throws -> Data {
+        _asked.with { $0.append(text) }
         if failFor.contains(text) { throw CommandError("The voice could not read that") }
         return HerdrVoiceHelperKitTests.wav([Float](repeating: 0.1, count: 2400), rate: 24000)
     }

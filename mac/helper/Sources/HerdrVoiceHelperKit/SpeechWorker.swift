@@ -11,7 +11,8 @@ public struct SpeechJob: Sendable, Equatable {
     public enum Kind: Sendable, Equatable {
         /// A 16 kHz mono 16-bit WAV clip to turn into words.
         case stt(wav: Data)
-        /// Words to voice; `voice` is the voice the server asks for (nil: the worker's default).
+        /// Words to voice. `voice` is the voice the server names; it is read and ignored: the helper has one voice, the
+        /// Mac's system voice.
         case tts(text: String, voice: String?)
         /// A job with an id that the worker cannot read; it is answered with this reason.
         case unreadable(String)
@@ -96,24 +97,10 @@ public protocol SpeechServer: Sendable {
     func done(id: String, _ answer: SpeechAnswer) async throws
 }
 
-/// Words to sound, on this Mac.
+/// Words to sound, on this Mac (`SystemSpeech`: the Mac's system voice).
 public protocol TextToSpeech: Sendable {
-    /// A WAV file of `text` in `voice`.
-    func wav(_ text: String, voice: String) async throws -> Data
-}
-
-/// Which voice a job is read in: the one asked for when it is on this Mac, else the default, else any voice on this Mac.
-/// Nothing is downloaded for a voice that is not here.
-public enum VoiceChoice {
-    /// The server's default voice (`server/server.ts`, `DEFAULT_VOICE`).
-    public static let fallback = "am_echo"
-
-    /// The voice to use, or nil when no voice is on this Mac.
-    public static func pick(_ asked: String?, onThisMac: Set<String>, fallback: String = VoiceChoice.fallback) -> String? {
-        if let asked, onThisMac.contains(asked) { return asked }
-        if onThisMac.contains(fallback) { return fallback }
-        return onThisMac.sorted().first
-    }
+    /// A WAV file of `text`.
+    func wav(_ text: String) async throws -> Data
 }
 
 /// 16 kHz mono 16-bit WAV, the only clip the server hands out, as samples from -1 to 1.
@@ -234,17 +221,18 @@ public actor SpeechWorker {
     private let server: SpeechServer
     private let transcriber: Transcriber
     private let voice: TextToSpeech
-    private let defaultVoice: String
     private let timing: Timing
     private let sleep: @Sendable (Double) async -> Void
     private let onState: @Sendable (State) -> Void
+    private let onJob: @Sendable (String) -> Void
 
-    public init(server: SpeechServer, transcriber: Transcriber, voice: TextToSpeech, defaultVoice: String = VoiceChoice.fallback,
-                timing: Timing = Timing(),
+    /// `onJob`: one line per job for the event log (its kind, a size, how long it took, ok or the reason; never its words).
+    public init(server: SpeechServer, transcriber: Transcriber, voice: TextToSpeech, timing: Timing = Timing(),
                 sleep: @escaping @Sendable (Double) async -> Void = { s in try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) },
-                onState: @escaping @Sendable (State) -> Void = { _ in }) {
-        self.server = server; self.transcriber = transcriber; self.voice = voice; self.defaultVoice = defaultVoice
-        self.timing = timing; self.sleep = sleep; self.onState = onState
+                onState: @escaping @Sendable (State) -> Void = { _ in },
+                onJob: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.server = server; self.transcriber = transcriber; self.voice = voice
+        self.timing = timing; self.sleep = sleep; self.onState = onState; self.onJob = onJob
     }
 
     public func run() async {
@@ -267,9 +255,11 @@ public actor SpeechWorker {
             // a server that answers at once with no job is not left to spin the loop
             return Date().timeIntervalSince(asked) < 1 ? 1 : 0
         }
+        let started = Date()
         let answer = await self.answer(job)
         answered += 1
         if case .error = answer { failed += 1 }
+        onJob(Self.logLine(job, answer, seconds: Date().timeIntervalSince(started)))
         do { try await server.done(id: job.id, answer) } catch { return trouble(error) }
         return 0
     }
@@ -281,10 +271,10 @@ public actor SpeechWorker {
             case .stt(let wav):
                 let samples = try SpeechClip.samples(wav)
                 return .text(try await transcriber.transcribe(samples).trimmingCharacters(in: .whitespacesAndNewlines))
-            case .tts(let text, let asked):
+            case .tts(let text, _):   // the voice the server names is ignored: one voice, the system voice
                 let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !words.isEmpty else { return .error("There were no words to voice.") }
-                let audio = try await voice.wav(words, voice: asked ?? defaultVoice)
+                let audio = try await voice.wav(words)
                 guard !audio.isEmpty else { return .error("The voice made no sound.") }
                 return .audio(audio)
             case .unreadable(let why):
@@ -293,6 +283,23 @@ public actor SpeechWorker {
         } catch {
             return .error(PlainError.sentence(PlainError.message(error)))
         }
+    }
+
+    /// "speech job: tts, 42 chars, 0.8 s, ok": what the log says about a job; never its words.
+    static func logLine(_ job: SpeechJob, _ answer: SpeechAnswer, seconds: Double) -> String {
+        let what: String
+        switch job.kind {
+        case .stt(let wav): what = String(format: "stt, %.1f s of sound", Double(max(0, wav.count - 44)) / 32000)
+        case .tts(let text, _): what = "tts, \(text.count) chars"
+        case .unreadable: what = "unreadable"
+        }
+        let result: String
+        switch answer {
+        case .error(let why): result = "failed: \(why)"
+        case .audio(let a): result = "ok, \(a.count) bytes"
+        case .text: result = "ok"
+        }
+        return String(format: "speech job: %@, %.1f s, %@", what, seconds, result)
     }
 
     private func trouble(_ error: Error) -> Double {
@@ -313,16 +320,81 @@ public actor SpeechWorker {
     }
 }
 
-/// The helper's command line. With no `--speech-worker` it is the menu-bar app (any other arguments, such as the ones macOS
-/// may add, are ignored). `HerdrVoiceHelper --speech-worker [--server-state <folder>]` runs only the speech worker.
+/// The helper's command line. With no `--speech-worker` or `--indicator-pictures` it is the app with its panel (any other
+/// arguments, such as the ones macOS may add, are ignored). `HerdrVoiceHelper --speech-worker [--server-state <folder>]`
+/// runs only the speech worker. `HerdrVoiceHelper --indicator-pictures <folder>` draws the indicator in each of its states
+/// into PNG files there and exits. `HerdrVoiceHelper --microphone-probe <device UID | default> [--rounds <n>] [--seconds <s>]
+/// [--ask-access] --out <file>` records from that microphone n times and writes counts and levels (never sound) to the file
+/// (`MicrophoneProbeArguments`). `HerdrVoiceHelper --microphone-hold-call-mode [--seconds <s>] [--ask-access]` holds the
+/// system default input open with voice processing on, as a call does (`MicrophoneHoldArguments`).
+/// `HerdrVoiceHelper --voice-cut-probe --after-words <n> [--text <text>] [--out <file>]` plays a text in the system voice and
+/// imitates its early end after n words (`VoiceCutProbeArguments`). `HerdrVoiceHelper --voice-render-probe [--silent]
+/// [--text <text>] [--out <file>]` renders a text as the rendered voice does; without `--silent` it plays it
+/// (`VoiceRenderProbeArguments`).
 public enum HelperCommandLine: Equatable {
     case app
     case speechWorker(serverState: String?)
+    case indicatorPictures(folder: String)
+    case microphoneProbe(MicrophoneProbeArguments)
+    case microphoneHoldCallMode(MicrophoneHoldArguments)
+    case voiceCutProbe(VoiceCutProbeArguments)
+    case voiceRenderProbe(VoiceRenderProbeArguments)
     case wrong(String)
 
-    public static let usage = "usage: HerdrVoiceHelper [--speech-worker [--server-state <folder>]]"
+    public static let usage = "usage: HerdrVoiceHelper [--speech-worker [--server-state <folder>] | --indicator-pictures <folder>"
+        + " | --microphone-probe <device UID | default> [--rounds <n>] [--seconds <s>] [--ask-access] --out <file>"
+        + " | --microphone-hold-call-mode [--seconds <s>] [--ask-access]"
+        + " | --voice-cut-probe --after-words <n> [--text <text>] [--out <file>]"
+        + " | --voice-render-probe [--silent] [--text <text>] [--out <file>]]"
 
     public static func parse(_ args: [String]) -> HelperCommandLine {
+        if args.contains("--voice-render-probe") {
+            guard !args.contains("--voice-cut-probe"), !args.contains("--microphone-probe"),
+                  !args.contains("--microphone-hold-call-mode"), !args.contains("--speech-worker"),
+                  !args.contains("--indicator-pictures") else {
+                return .wrong("--voice-render-probe goes alone. " + usage)
+            }
+            switch VoiceRenderProbeArguments.parse(args) {
+            case .success(let a): return .voiceRenderProbe(a)
+            case .failure(let why): return .wrong(why.words + ". " + usage)
+            }
+        }
+        if args.contains("--voice-cut-probe") {
+            guard !args.contains("--microphone-probe"), !args.contains("--microphone-hold-call-mode"),
+                  !args.contains("--speech-worker"), !args.contains("--indicator-pictures") else {
+                return .wrong("--voice-cut-probe goes alone. " + usage)
+            }
+            switch VoiceCutProbeArguments.parse(args) {
+            case .success(let a): return .voiceCutProbe(a)
+            case .failure(let why): return .wrong(why.words + ". " + usage)
+            }
+        }
+        if args.contains("--microphone-hold-call-mode") {
+            guard !args.contains("--microphone-probe"), !args.contains("--speech-worker"), !args.contains("--indicator-pictures") else {
+                return .wrong("--microphone-hold-call-mode goes alone. " + usage)
+            }
+            switch MicrophoneHoldArguments.parse(args) {
+            case .success(let a): return .microphoneHoldCallMode(a)
+            case .failure(let why): return .wrong(why.words + ". " + usage)
+            }
+        }
+        if args.contains("--microphone-probe") {
+            guard !args.contains("--speech-worker"), !args.contains("--indicator-pictures") else {
+                return .wrong("--microphone-probe goes alone. " + usage)
+            }
+            switch MicrophoneProbeArguments.parse(args) {
+            case .success(let a): return .microphoneProbe(a)
+            case .failure(let why): return .wrong(why.words + ". " + usage)
+            }
+        }
+        if let i = args.firstIndex(of: "--indicator-pictures") {
+            guard !args.contains("--speech-worker") else { return .wrong("--indicator-pictures goes alone. " + usage) }
+            guard i + 1 < args.count, !args[i + 1].hasPrefix("--"), !args[i + 1].isEmpty else {
+                return .wrong("--indicator-pictures needs a folder. " + usage)
+            }
+            if let other = args.indices.first(where: { $0 != i && $0 != i + 1 }) { return .wrong("unknown argument \(args[other]). " + usage) }
+            return .indicatorPictures(folder: args[i + 1])
+        }
         guard args.contains("--speech-worker") else { return .app }
         var state: String?
         var i = 0

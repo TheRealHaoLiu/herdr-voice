@@ -8,6 +8,8 @@ public protocol Microphone: AnyObject {
     func start() throws
     /// Ends the recording and returns what was heard.
     func stop() -> [Float]
+    /// What has been heard so far, while the recording goes on (for the words shown while talking); empty when not recording.
+    func samplesSoFar() -> [Float]
     /// Ends the recording and throws it away.
     func cancel()
 }

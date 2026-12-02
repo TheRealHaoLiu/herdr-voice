@@ -6,7 +6,7 @@ Two parts, each doing what the other cannot. Neither holds rules: those are in t
 | Part | What | Where |
 |---|---|---|
 | `mod/` | a Herdr mod: shows the voice thread of the focused terminal beside it, both sides. Display only. | inside the Herdr window |
-| `helper/` | a menu-bar app: the system-wide talk key, the microphone, transcription and the voice; also the speech worker for the server (`../server/`) on this Mac | outside Herdr, so the key works while another app is in front |
+| `helper/` | an app with no Dock icon and no menu-bar item: the system-wide talk key, the microphone, transcription and the voice; its face is a floating panel (state and words while talking, also over full screen) with a right-click menu and a settings window; also the speech worker for the server (`../server/`) on this Mac | outside Herdr, so the key works while another app is in front |
 
 How they fit:
 

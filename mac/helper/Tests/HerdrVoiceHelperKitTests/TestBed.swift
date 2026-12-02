@@ -93,17 +93,52 @@ final class TestBed {
 final class FakeFocus: FocusSource, @unchecked Sendable {
     var result: FocusResult
     var names: [String: String] = [:]
+    /// What `describe` answers for an address, before `names`.
+    var described: [String: FocusedAgent] = [:]
     var delay: Double = 0
+    /// How many cheap glances and full looks the follower made.
+    private(set) var glances = 0, looks = 0
     init(_ r: FocusResult) { result = r }
     func focusedAgent() async -> FocusResult {
         if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
         return result
     }
-    func describe(_ address: TerminalAddress) async -> FocusedAgent? {
-        names[address.description].map { FocusedAgent(address: address, name: $0) }
+    /// The glance follows `result`: the focused terminal, as `herdr-app status` names it.
+    func glance() async -> FocusGlance {
+        glances += 1
+        switch result {
+        case .herdrNotRunning: return .herdrNotRunning
+        case .noFocus: return .focus(pane: nil, terminal: nil)
+        case .notAgent(let t): return .focus(pane: "p-\(t)", terminal: t.description)
+        case .agent(let a): return .focus(pane: "p-\(a.address)", terminal: a.address.description)
+        }
     }
-    static func agent(_ a: String, name: String? = "demo", blocked: Bool = false) -> FakeFocus {
-        FakeFocus(.agent(FocusedAgent(address: TerminalAddress(a)!, name: name, blockedOnPermission: blocked)))
+    func look(_ glance: FocusGlance) async -> FocusResult { looks += 1; return await focusedAgent() }
+    func describe(_ address: TerminalAddress) async -> FocusedAgent? {
+        if let a = described[address.description] { return a }
+        return names[address.description].map { FocusedAgent(address: address, name: $0) }
+    }
+    static func agent(_ a: String, name: String? = "demo", blocked: Bool = false, working: Bool = false,
+                      turn: Int? = nil) -> FakeFocus {
+        FakeFocus(.agent(FocusedAgent(address: TerminalAddress(a)!, name: name, blockedOnPermission: blocked,
+                                      working: working, turn: turn)))
+    }
+}
+
+/// A wait that ends only when the test opens it (the double-tap window), and stays open after.
+final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if isOpen { lock.unlock(); c.resume() } else { waiters.append(c); lock.unlock() }
+        }
+    }
+    func open() {
+        lock.lock(); isOpen = true; let w = waiters; waiters = []; lock.unlock()
+        for c in w { c.resume() }
     }
 }
 
@@ -111,11 +146,21 @@ final class FakeFocus: FocusSource, @unchecked Sendable {
 final class FakeMic: Microphone {
     var samples: [Float] = FakeMic.speech(seconds: 1.5)
     var allowed = true
+    /// What has been heard so far while recording (nil: `samples`).
+    var soFar: [Float]?
     private(set) var open = false
     private(set) var starts = 0
-    func requestAccess() async -> Bool { allowed }
+    /// How often the samples so far were read.
+    private(set) var soFarReads = 0
+    /// When set, the microphone's permission answers only once the test opens it (a key let go before the microphone is up).
+    var accessGate: Gate?
+    func requestAccess() async -> Bool {
+        if let g = accessGate { await g.wait() }
+        return allowed
+    }
     func start() throws { open = true; starts += 1 }
     func stop() -> [Float] { open = false; return samples }
+    func samplesSoFar() -> [Float] { soFarReads += 1; return open ? (soFar ?? samples) : [] }
     func cancel() { open = false }
 
     /// A tone at speech level: never near silent.
@@ -138,13 +183,13 @@ final class FakeVoice: VoiceOutput {
     private(set) var isBusy = false
     private(set) var isPaused = false
     private(set) var spoken: [String] = []
-    private(set) var pauses = 0, resumes = 0
+    private(set) var pauses = 0, resumes = 0, stops = 0
     var heardText = ""
     var progress: VoiceProgress? { isBusy ? VoiceProgress(text: spoken.last ?? "", heardText: heardText) : nil }
     func speak(_ text: String) { spoken.append(text); isBusy = true; isPaused = false; heardText = "" }
     func pause() { if isBusy && !isPaused { isPaused = true; pauses += 1 } }
     func resume() { if isPaused { isPaused = false; resumes += 1 } }
-    func stop() { let was = isBusy; isBusy = false; isPaused = false; if was { onFinish?() } }
+    func stop() { let was = isBusy; isBusy = false; isPaused = false; if was { stops += 1; onFinish?() } }
     /// The line being read comes to its end.
     func finish() { guard isBusy else { return }; isBusy = false; isPaused = false; onFinish?() }
     func finishAll() { var n = 0; while isBusy && n < 50 { finish(); n += 1 } }
@@ -180,14 +225,19 @@ struct Rig {
     let voice = FakeVoice()
     let client: VoiceClient
 
-    init(focus: FakeFocus = .agent("t7"), heard: String = "", settings: VoiceClient.Settings = .init()) async throws {
+    /// `transcriber`: another transcriber in place of `ears`; `liveSleep`: the pause between passes of the words while talking;
+    /// `tapSleep`: the double-tap window.
+    init(focus: FakeFocus = .agent("t7"), heard: String = "", settings: VoiceClient.Settings = .init(),
+         transcriber: Transcriber? = nil, liveSleep: (@Sendable (Double) async -> Void)? = nil,
+         tapSleep: (@Sendable (Double) async -> Void)? = nil) async throws {
         bed = try TestBed()
         try await bed.install()
         hosts = BedHosts(bed)
         self.focus = focus
         ears = FakeTranscriber(heard)
         client = VoiceClient(deviceId: "mac-test1", settings: settings, hosts: hosts, focus: focus, microphone: mic,
-                             transcriber: ears, voice: voice)
+                             transcriber: transcriber ?? ears, voice: voice, liveSleep: liveSleep ?? VoiceClient.sleep,
+                             tapSleep: tapSleep ?? VoiceClient.sleep)
         await client.start()
     }
 

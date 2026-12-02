@@ -30,7 +30,7 @@ final class PartsTests: XCTestCase {
         try herdrApp(bed, status: Self.status, layout: Self.layout)
         try bed.status("idle")
         let r = await HerdrAppFocus(runner: bed.runner).focusedAgent()
-        XCTAssertEqual(r, .agent(FocusedAgent(address: TerminalAddress("t7")!, name: "demo")))
+        XCTAssertEqual(r, .agent(FocusedAgent(address: TerminalAddress("t7")!, name: "demo", space: "here")))
         XCTAssertEqual(bed.calls().map(\.args), [["--json", "t7"]])
     }
 

@@ -21,8 +21,8 @@ tests.
 | `programs/` | One description per agent program (Claude Code, Codex, opencode) | yes |
 | `speech/` | Shared code for transcription, voice and the rules that need the sound | no |
 | `ios/` | The phone app | moved in, slimmed down and sending through `hear`; in use on one phone |
-| `mac/` | A Herdr mod and a small native helper | the mod's read-only thread panel and a first version of the helper; its tests pass, neither has been run on a Mac |
-| `server/` | An optional gateway for a web page and thin clients | moved in and following the contract; tested against a stand-in for herdr-core only |
+| `mac/` | A Herdr mod and a small native helper | the helper is in use on one Mac (talk key, floating panel, the voice, and it starts the server); the mod's read-only thread panel has not been run |
+| `server/` | An optional gateway for a web page and thin clients | moved in and following the contract; in use on one Mac, started by the Mac helper, with real agents and the page in a browser |
 | `clients/` | Thin clients for other devices | one, for a small handheld Linux device; not yet tried on the device |
 
 The earlier server, with its Mac app and web page, is at
