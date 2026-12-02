@@ -114,6 +114,9 @@ from the built bundle against a sealed copy of the server (see "The speech worke
    counted only by the talk-over note, lines read here without a heard mark are not "never read",
    and lines read before the message are heard. A message the machine refuses, or that fails, keeps
    what it would have said about cut lines for the next one (the waiting lines are counted again then).
+   While a message is on its way, no line of its thread is queued or read, so a poll cannot start the
+   old lines; once it went in, every earlier line counts as heard and only what the agent wrote after it
+   is read. A refused or failed message just lets the thread's waiting lines be read as before.
    **The kept notes are in memory only: they are lost when the helper restarts.** The event log has
    `read: cut <thread> seq <n>, heard words H of W; kept for the next message to it: tail present|absent,
    unheard N` and `send: not heard before this message: kept from a cut …; never read N; note …`:

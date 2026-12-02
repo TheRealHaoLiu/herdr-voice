@@ -127,6 +127,9 @@ public final class VoiceClient {
     /// Lines read (started) here but not marked heard (an announcement while earlier lines of its thread were unheard): they
     /// were read, so a message does not count them as never read.
     private var readUnmarked: Set<String> = []
+    /// Threads with a message being delivered: from the moment `deliver` takes the words until the outcome is known, no line
+    /// of such a thread is queued or started (the message may mark them all heard). Released in every outcome.
+    private var sendHold: Set<String> = []
     /// How a press ended, for what becomes of what it paused.
     private enum PressEnd {
         /// Another key: the line or notice goes on from where it was.
@@ -469,7 +472,7 @@ public final class VoiceClient {
     func speakPending(_ why: String = "poll") {
         let nowSeconds = Int64(Date().timeIntervalSince1970)
         for key in threads.keys.sorted() {
-            guard let info = threads[key] else { continue }
+            guard let info = threads[key], !sendHold.contains(key) else { continue }
             let note = notes[info.address.machine ?? ""] ?? VoiceNote()
             let isSpeaking = key == rules.speakingThread
             let lines = records[key] ?? []
@@ -1095,8 +1098,9 @@ public final class VoiceClient {
     /// permission request with Deny first). The reply being read in this thread is dropped and its note goes with the words.
     private func deliver(_ words: String, to a: FocusedAgent) async -> TalkResult {
         remember(a)
-        if let m = a.address.machine { await reconcilePin(m) }
         let key = a.address.description
+        sendHold.insert(key)
+        if let m = a.address.machine { await reconcilePin(m) }
         let talkOver = takeInterruption(for: key)
         let earlier = kept.take(thread: key), earlierCut = keptCut.removeValue(forKey: key)
         makeSpeaking(key)
@@ -1114,6 +1118,8 @@ public final class VoiceClient {
         log("send: not heard before this message: kept from a cut \(Self.noteWords(earlier)); never read \(never); "
             + "note \(Self.noteWords(interruption))")
         let result: TalkResult
+        var messageSeq: Int?
+        var delivered = false
         let asked = Date()
         func took() -> Int { Int(Date().timeIntervalSince(asked) * 1000) }
         do {
@@ -1123,7 +1129,8 @@ public final class VoiceClient {
             log("send: hear \(how) (\(Self.reply(reply))) to \(a.address), \(EventLog.size(words)), in \(took()) ms")
             if reply.sent || reply.entered {
                 noteWaiting(a, sent: reply.sent)
-                await markDelivered(a.address, host: host, notes: access, heard: heard)
+                messageSeq = await markDelivered(a.address, host: host, notes: access, heard: heard)
+                delivered = true
                 result = .sent(reply)
             } else {
                 keepAgain(key, earlier: earlier, earlierCut: earlierCut, talkOver: talkOver)
@@ -1138,6 +1145,8 @@ public final class VoiceClient {
             result = .failed(PlainError.message(error))
         }
         await refreshRecord(key)
+        if delivered { dropBeforeMessage(key, a.address, messageSeq: messageSeq) }
+        sendHold.remove(key)
         carryOn("after send")
         speakPending("after send")
         return result
@@ -1213,17 +1222,43 @@ public final class VoiceClient {
 
     /// glue (the phone's VoiceMachine.markDelivered): every line before the message counts as heard on every device, and
     /// this device is the one the thread last heard from.
-    private func markDelivered(_ a: TerminalAddress, host: VoiceHostAccess, notes access: NoteAccess, heard: Int?) async {
+    /// Returns the seq of this device's latest message in the thread, when the record showed it.
+    private func markDelivered(_ a: TerminalAddress, host: VoiceHostAccess, notes access: NoteAccess, heard: Int?) async -> Int? {
+        var messageSeq: Int?
         let t = a.terminal, dev = deviceId, name = settings.deviceName, now = nowMs(), mk = a.machine ?? ""
         if let lines = try? await host.record(terminal: t, after: heard ?? 0),
-           let mine = lines.last(where: { $0.who == .me && $0.device == dev }),
-           let seq = UnheardCount.markOnSending(lines: lines, messageSeq: mine.seq, heard: heard) {
-            if let n = try? await access.update({ $0.markHeard(t, seq: seq) }) { notes[mk] = n }
-            try? await host.markHeardOnHost(terminal: t, seq: seq)
+           let mine = lines.last(where: { $0.who == .me && $0.device == dev }) {
+            messageSeq = mine.seq
+            if let seq = UnheardCount.markOnSending(lines: lines, messageSeq: mine.seq, heard: heard) {
+                if let n = try? await access.update({ $0.markHeard(t, seq: seq) }) { notes[mk] = n }
+                try? await host.markHeardOnHost(terminal: t, seq: seq)
+            }
         }
         if let n = try? await access.update({ $0.markFrom(t, device: dev, at: now); $0.touchDevice(dev, name: name, now: now) }) {
             notes[mk] = n
         }
+        return messageSeq
+    }
+
+    /// The message went in: every line of the thread before it counts as heard here at once, a line of it still queued is
+    /// removed and one being read is stopped. Lines that came after the message are not touched (they were held, not
+    /// dropped, and are read next). Nothing here changes the note the message carried.
+    private func dropBeforeMessage(_ key: String, _ a: TerminalAddress, messageSeq: Int?) {
+        let lines = records[key] ?? []
+        guard let cut = messageSeq ?? lines.last(where: { $0.who == .me && $0.device == deviceId })?.seq else { return }
+        let mk = a.machine ?? ""
+        if let seq = UnheardCount.markOnSending(lines: lines, messageSeq: cut, heard: notes[mk]?.marks(a.terminal)?.heard) {
+            var n = notes[mk] ?? VoiceNote(); n.markHeard(a.terminal, seq: seq); notes[mk] = n
+        }
+        var removed = queue.pending.contains { $0.thread == key && $0.seq < cut }
+        if let p = playing, p.thread == key, p.seq < cut { stopVoice("a message to its thread went in"); removed = true }
+        if removed {
+            let later = queue.pending.filter { $0.thread == key && $0.seq > cut }
+            queue.stop(thread: key)
+            for item in later { queue.add(item, .speak) }
+            log("read: lines of \(key) before the message were removed from the queue")
+        }
+        countMayHaveChanged()
     }
 }
 

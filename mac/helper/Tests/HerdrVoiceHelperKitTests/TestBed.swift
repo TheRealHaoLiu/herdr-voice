@@ -210,7 +210,9 @@ final class BedHosts: HostDirectory, @unchecked Sendable {
     let local: CommandVoiceHost
     let notes = MemoryNotes()
     init(_ bed: TestBed) { local = CommandVoiceHost(runner: bed.runner, dataDir: bed.data.path) }
-    func host(_ machine: String?) -> VoiceHostAccess { local }
+    /// A test may put a host in front of the real one (`HoldingHost`).
+    var front: VoiceHostAccess?
+    func host(_ machine: String?) -> VoiceHostAccess { front ?? local }
     func notes(_ machine: String?) -> NoteAccess { notes }
 }
 
