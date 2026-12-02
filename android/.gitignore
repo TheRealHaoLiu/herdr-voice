@@ -1,0 +1,6 @@
+# Build output belongs in ~/Library/Caches (see README.md); these keep strays out of commits.
+.gradle/
+.kotlin/
+build/
+local.properties
+*.apk
