@@ -233,7 +233,8 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
             voices[item.address to item.seq] = a
             while (voices.size > 1 && voices.values.sumOf { it.length.toLong() } > 16_000_000) voices.remove(voices.keys.first())
         }
-        // Muted, the line is only shown. The server already counts it as heard: it has no mute of its own.
+        // Muted, the line is only shown. The server is told of the mute and sends such a line with `play` false; a
+        // server from before it knew of mute sends it to be read and counts it as heard.
         if (item.play && !settings.muted) waiting.addLast(item)
         if (item.play) say("to read: ${item.address} line ${item.seq}${if (item.audio != null) " (with the server's voice)" else ""}")
     }

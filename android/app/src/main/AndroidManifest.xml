@@ -20,7 +20,8 @@
     </queries>
 
     <application
-        android:label="Herdr Voice trial"
+        android:label="Herdr Voice"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
             android:name=".MainActivity"
@@ -37,15 +38,12 @@
             android:name=".VoiceService"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+        <!-- The speech trial has no icon of its own: it is started from a computer, by name (see README.md). -->
         <activity
             android:name=".TrialActivity"
+            android:label="Herdr Voice trial"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation"
             android:exported="true"
-            android:launchMode="singleTop">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:launchMode="singleTop" />
     </application>
 </manifest>

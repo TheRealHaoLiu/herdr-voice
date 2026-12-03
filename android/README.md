@@ -81,7 +81,8 @@ client of a herdr-voice server (`../server`), as that server's web page works. F
     line for it and marked it heard, so that the app, by then working by itself, did not read it (seen on the
     first switch back). A server from before that call still does this.
   - **Herdr Voice trial** (`TrialActivity.kt`): one screen that measures speech to text and text to speech and lets
-    you try voices, and can try a connection to one machine (see "The connection on a device").
+    you try voices, and can try a connection to one machine (see "The connection on a device"). It has no icon
+    on the device: it is started from a computer by name, as the commands below do.
 
 Tried on one device, a Retroid Pocket Duo (Android 16, arm64, 8 GB), on 2 December 2026: against the test bed
 through USB, then against a real Mac over Wi-Fi, where a spoken message reached a real agent and its reply was read
@@ -129,7 +130,13 @@ Needs a JDK (17 or newer) and the Android SDK with platform 36 and its build too
 Everything built or downloaded stays in `~/Library/Caches/herdr-voice-monorepo-build/android`
 (`HERDR_VOICE_ANDROID_BUILD`), never in the working copy: build products, Gradle's own files, the models.
 Your own application id goes in `android/local.properties` (git ignores it) as `herdrvoice.applicationId=…`; without
-it the app is `com.example.herdrvoice`.
+it the app is `com.example.herdrvoice`. The code's own package stays `com.example.herdrvoice` either way, so with
+your own id a screen is named in full in the commands below (`<app id>/com.example.herdrvoice.TrialActivity`) and
+`push-models.sh` takes the id as its argument. A device counts another id as another app: it starts with no
+settings, no pairing, its own key and an empty models folder.
+
+The icon is the phone app's, drawn from the same numbers as `ios/tools/icon.swift`
+(`app/src/main/res/drawable/ic_launcher_*.xml`): change both when one changes.
 
 ## On a device
 

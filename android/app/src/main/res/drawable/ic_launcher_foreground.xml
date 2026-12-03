@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The prompt chevron and the sound wave of ios/tools/icon.swift. That script's unit square is the middle 72
+     of these 108 units: a point (x, y) there is (18 + 72x, 18 + 72y) here, which keeps every shape inside the
+     circle of 66 that any launcher's mask shows. Each bar is a line with round ends, as wide as the bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M28.8,39.6 L41.04,54 L28.8,68.4" android:strokeColor="#FFFFFF" android:strokeWidth="7.2"
+        android:strokeLineCap="round" android:strokeLineJoin="round" />
+    <path android:pathData="M50.4,50.76 V57.24" android:strokeColor="#3366FF" android:strokeWidth="5.04" android:strokeLineCap="round" />
+    <path android:pathData="M57.744,45.72 V62.28" android:strokeColor="#2985FF" android:strokeWidth="5.04" android:strokeLineCap="round" />
+    <path android:pathData="M65.088,39.96 V68.04" android:strokeColor="#1AA6FF" android:strokeWidth="5.04" android:strokeLineCap="round" />
+    <path android:pathData="M72.432,34.2 V73.8" android:strokeColor="#14C7FA" android:strokeWidth="5.04" android:strokeLineCap="round" />
+    <path android:pathData="M79.776,42.12 V65.88" android:strokeColor="#33EBF2" android:strokeWidth="5.04" android:strokeLineCap="round" />
+</vector>
