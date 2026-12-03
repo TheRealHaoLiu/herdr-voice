@@ -102,6 +102,8 @@ interface AppModel {
     fun skip(): Job
     /** The message that waits for the open thread's agent to finish its turn is taken by it at once. */
     fun sendNow(): Job
+    /** Stops what the open thread's agent is doing (its turn). The voice goes on: silencing it is another thing. */
+    fun stopAgent(): Job
     /** What the open thread's agent has on its screen, as text. Throws with words for the person when it cannot be had. */
     suspend fun screen(): String
     fun answer(allow: Boolean): Job
@@ -406,6 +408,19 @@ class Model(private val app: Context, private val voice: Voice) : AppModel {
 
     /** The threads in which a message of this device waits for the agent's turn to end. */
     private val waitingNow = HashSet<String>()
+
+    override fun stopAgent() = scope.launch {
+        val thread = threads.firstOrNull { it.id == open } ?: return@launch
+        val machine = vm ?: return@launch notice("Not connected to the machine, so nothing was stopped.")
+        try {
+            // A stop that worked shows by itself: the thread is no longer working, and the button goes.
+            machine.stop(thread.terminal).refusal?.let { notice(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice(plain(e))
+        }
+    }
 
     override fun sendNow() = scope.launch {
         val id = open ?: return@launch

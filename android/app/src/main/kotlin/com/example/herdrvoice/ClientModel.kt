@@ -279,6 +279,19 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
     /** The threads in which a message of this device waits for the agent's turn to end. */
     private val waitingNow = HashSet<String>()
 
+    override fun stopAgent() = scope.launch {
+        val id = open ?: return@launch
+        val a = api ?: return@launch tell("Not connected to the server, so nothing was stopped.")
+        try {
+            // A stop that worked shows by itself: the thread is no longer working, and the button goes.
+            val r = io { a.stop(id) }
+            if (!r.stopped) tell(r.error ?: "The agent did not stop.")
+        } catch (e: ServerError) {
+            tell(e.message ?: "The server did not answer.")
+        }
+        publish()
+    }
+
     override fun sendNow() = scope.launch {
         val id = open ?: return@launch
         val a = api ?: return@launch tell("Not connected to the server.")

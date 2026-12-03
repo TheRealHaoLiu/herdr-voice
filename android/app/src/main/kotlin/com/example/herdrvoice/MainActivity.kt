@@ -33,6 +33,7 @@ import android.widget.HorizontalScrollView
 import android.widget.FrameLayout
 import android.view.Display
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -84,6 +85,8 @@ class MainActivity : Activity() {
     private lateinit var hush: Button
     private lateinit var look: Button
     private lateinit var takeNow: Button
+    /** Stops the open thread's agent; there only while it is working. */
+    private lateinit var halt: Button
     private lateinit var machine: Button
     private lateinit var screens: Button
     /** This screen was opened by the other one, for the app to be on both. */
@@ -91,7 +94,17 @@ class MainActivity : Activity() {
     private var arranged: Part? = null
     private lateinit var notice: TextView
     private var shown: Ui? = null
-    private var talkKeyDown = false
+    /** The controller's talk trigger is held, as a key and as an axis: a controller may report it either way or both. */
+    private var triggerKey = false
+    private var triggerAxis = false
+    /** The other trigger was past half way at the last look, so that only its pull counts as a press. */
+    private var otherTrigger = false
+    /** What is being recorded was cancelled while the trigger or the finger is still down: letting go sends nothing. */
+    private var cancelled = false
+    /** The finger has slid off the talk button: letting go now cancels, sliding back keeps what was said. */
+    private var armed = false
+    /** The colour of a button's words as the device gives it. */
+    private var plainText = 0
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
 
@@ -116,15 +129,35 @@ class MainActivity : Activity() {
         deny = Button(this).apply { text = "Deny"; isAllCaps = false; visibility = View.GONE }
         hush = Button(this).apply { text = "Mute"; isAllCaps = false }
         look = Button(this).apply { text = "Screen"; isAllCaps = false; setOnClickListener { agentScreen() } }
+        halt = Button(this).apply { text = "Stop"; isAllCaps = false; visibility = View.GONE; setTextColor(Color.rgb(255, 150, 130)); setOnClickListener { model.stopAgent() } }
         takeNow = Button(this).apply { text = "Send now"; isAllCaps = false; visibility = View.GONE; setOnClickListener { model.sendNow() } }
         machine = Button(this).apply { text = "Settings"; isAllCaps = false; setOnClickListener { settings() } }
         screens = Button(this).apply { isAllCaps = false; setOnClickListener { toggleScreens() } }
 
+        plainText = talk.currentTextColor
+        // Hold to talk, let go to send, as on the phone: a finger that slides off the button only arms the cancel
+        // (the button says so), sliding back keeps what was said, and letting go while off sends nothing.
         talk.setOnTouchListener { v, e ->
+            fun arm(on: Boolean) {
+                if (armed == on) return
+                armed = on
+                v.isPressed = !on
+                talk.setTextColor(if (on) Color.rgb(255, 150, 130) else plainText)
+                shown?.let { talkWords(it) }
+            }
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { v.isPressed = true; model.talkDown() }
-                MotionEvent.ACTION_UP -> { v.isPressed = false; model.talkUp() }
-                MotionEvent.ACTION_CANCEL -> { v.isPressed = false; model.talkCancel() }
+                MotionEvent.ACTION_DOWN -> { cancelled = false; armed = false; v.isPressed = true; model.talkDown() }
+                MotionEvent.ACTION_MOVE -> {
+                    val slack = dp(12).toFloat()
+                    arm(e.x < -slack || e.y < -slack || e.x > v.width + slack || e.y > v.height + slack)
+                }
+                MotionEvent.ACTION_UP -> {
+                    val drop = armed
+                    arm(false); v.isPressed = false
+                    if (drop) cancelTalk() else if (!cancelled) model.talkUp()
+                    cancelled = false
+                }
+                MotionEvent.ACTION_CANCEL -> { arm(false); v.isPressed = false; if (!cancelled) model.talkCancel(); cancelled = false }
             }
             true
         }
@@ -170,7 +203,7 @@ class MainActivity : Activity() {
         val now = part()
         if (now == arranged) return
         arranged = now
-        for (v in listOf(status, notice, listScroll, title, conversationScroll, live, talk, hush, look, takeNow, allow, deny, machine, screens)) (v.parent as? ViewGroup)?.removeView(v)
+        for (v in listOf(status, notice, listScroll, title, conversationScroll, live, talk, hush, look, takeNow, halt, allow, deny, machine, screens)) (v.parent as? ViewGroup)?.removeView(v)
         screens.text = if (Hub.both.value) "One screen" else "Both screens"
         screens.visibility = if (otherDisplay() != null) View.VISIBLE else View.GONE
         val big = now == Part.Conversation
@@ -184,7 +217,7 @@ class MainActivity : Activity() {
         val header = row(status to LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f), screens to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT), hush to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT), machine to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         val buttons = row(
             talk to LinearLayout.LayoutParams(0, dp(64), 1f), takeNow to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)), look to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)),
-            allow to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)), deny to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)),
+            halt to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)), allow to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)), deny to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)),
         ).apply { setPadding(dp(8), dp(4), dp(8), dp(8)) }
         fun column(build: LinearLayout.() -> Unit) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; build() }
         val fill = { LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
@@ -524,9 +557,10 @@ class MainActivity : Activity() {
         allow.visibility = if (request != null) View.VISIBLE else View.GONE
         deny.visibility = allow.visibility
         takeNow.visibility = if (ui.canSendNow) View.VISIBLE else View.GONE
+        halt.visibility = if (row?.state == "working") View.VISIBLE else View.GONE
         if (before?.settings?.muted != ui.settings.muted || before == null) {
             hush.text = if (ui.settings.muted) "🔇 Muted" else "Mute"
-            hush.setTextColor(if (ui.settings.muted) Color.rgb(255, 200, 90) else talk.currentTextColor)
+            hush.setTextColor(if (ui.settings.muted) Color.rgb(255, 200, 90) else plainText)
             hush.setTypeface(null, if (ui.settings.muted) Typeface.BOLD else Typeface.NORMAL)
         }
         if (before?.lines != ui.lines || before.reading != ui.reading || before.open != ui.open) {
@@ -557,11 +591,17 @@ class MainActivity : Activity() {
         }
         live.text = heard
         live.visibility = if (heard.isEmpty()) View.GONE else View.VISIBLE
-        talk.text = when (ui.phase) {
-            Phase.Idle -> if (row == null) "Choose a thread to talk to" else "Hold to talk"
-            Phase.Recording -> "Listening… let go to send"
-            Phase.Transcribing -> "Working out what you said…"
-            Phase.Sending -> "Sending…"
+        talkWords(ui)
+    }
+
+    /** The talk button's words: what letting go will do. */
+    private fun talkWords(ui: Ui) {
+        talk.text = when {
+            armed && ui.phase == Phase.Recording -> "Let go to cancel  ·  slide back to keep it"
+            ui.phase == Phase.Idle -> if (ui.rows.none { it.id == ui.open }) "Choose a thread to talk to" else "Hold to talk"
+            ui.phase == Phase.Recording -> "Listening… let go to send"
+            ui.phase == Phase.Transcribing -> "Working out what you said…"
+            else -> "Sending…"
         }
     }
 
@@ -574,19 +614,64 @@ class MainActivity : Activity() {
         override fun updateDrawState(ds: TextPaint) {}
     }
 
-    // The controller: the right shoulder button is the talk button, the left one silences the reading.
+    // The app lost the keys while the trigger was held (another window took them): its letting go will never be
+    // seen here, so what was being said is dropped, not sent whenever the keys come back.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && (triggerKey || triggerAxis)) {
+            if (!cancelled) model.talkCancel()
+            triggerKey = false; triggerAxis = false; cancelled = false
+        }
+    }
+
+    /** What is being recorded is dropped and the person is told; letting go then sends nothing. */
+    private fun cancelTalk() {
+        cancelled = true
+        model.talkCancel()
+        Toast.makeText(this, "Cancelled: nothing was sent", Toast.LENGTH_SHORT).show()
+    }
+
+    /** The talk trigger went down or up, as a key or as an axis. Talking lasts while either says it is held. */
+    private fun trigger(key: Boolean = triggerKey, axis: Boolean = triggerAxis) {
+        val was = triggerKey || triggerAxis
+        triggerKey = key; triggerAxis = axis
+        val now = key || axis
+        if (now && !was) { cancelled = false; model.talkDown() }
+        if (!now && was) { if (!cancelled) model.talkUp(); cancelled = false }
+    }
+
+    // The controller: the right trigger is the talk button (hold, talk, let go), and any other key pressed while
+    // it is held cancels what was said. The left shoulder button silences the reading.
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        when (e.keyCode) {
-            KeyEvent.KEYCODE_BUTTON_R1 -> {
-                if (e.action == KeyEvent.ACTION_DOWN && !talkKeyDown) { talkKeyDown = true; model.talkDown() }
-                if (e.action == KeyEvent.ACTION_UP && talkKeyDown) { talkKeyDown = false; model.talkUp() }
-                return true
-            }
-            KeyEvent.KEYCODE_BUTTON_L1 -> {
-                if (e.action == KeyEvent.ACTION_UP) model.hush()
-                return true
-            }
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_R2) {
+            if (e.action == KeyEvent.ACTION_DOWN) trigger(key = true)
+            if (e.action == KeyEvent.ACTION_UP) trigger(key = false)
+            return true
+        }
+        // The volume keys are not a change of mind.
+        val volume = e.keyCode == KeyEvent.KEYCODE_VOLUME_UP || e.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || e.keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+        if ((triggerKey || triggerAxis) && !volume) {
+            if (e.action == KeyEvent.ACTION_DOWN && !cancelled) cancelTalk()
+            return true   // the key cancels and does nothing else, down or up
+        }
+        if (e.keyCode == KeyEvent.KEYCODE_BUTTON_L1) {
+            if (e.action == KeyEvent.ACTION_UP) model.hush()
+            return true
         }
         return super.dispatchKeyEvent(e)
+    }
+
+    // A trigger is also an axis (GAS on some controllers, RTRIGGER on others): past half way it is held, and it
+    // is let go below a quarter. The other trigger pulled while talking cancels, like a key.
+    override fun dispatchGenericMotionEvent(e: MotionEvent): Boolean {
+        if (e.isFromSource(InputDevice.SOURCE_JOYSTICK) && e.actionMasked == MotionEvent.ACTION_MOVE) {
+            val right = maxOf(e.getAxisValue(MotionEvent.AXIS_GAS), e.getAxisValue(MotionEvent.AXIS_RTRIGGER))
+            if (!triggerAxis && right >= 0.5f) trigger(axis = true)
+            if (triggerAxis && right <= 0.25f) trigger(axis = false)
+            val left = maxOf(e.getAxisValue(MotionEvent.AXIS_BRAKE), e.getAxisValue(MotionEvent.AXIS_LTRIGGER)) >= 0.5f
+            if (left && !otherTrigger && (triggerKey || triggerAxis) && !cancelled) cancelTalk()
+            otherTrigger = left
+        }
+        return super.dispatchGenericMotionEvent(e)
     }
 }

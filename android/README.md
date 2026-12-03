@@ -41,12 +41,15 @@ client of a herdr-voice server (`../server`), as that server's web page works. F
   stand-in for the speech worker.
 - `app/`: the app, and beside it the trial it began as.
   - **Herdr Voice** (`MainActivity.kt`, `Model.kt`, `VoiceService.kt`, `Voice.kt`): the threads on the left, the open
-    thread's conversation on the right. Hold the talk button, on screen or the controller's right shoulder button,
-    talk and let go: what you said is transcribed on the device (Parakeet), judged by the shared rules (the phantom
+    thread's conversation on the right. Hold the talk button, on screen or the controller's right trigger,
+    talk and let go (letting go with the finger slid off the button cancels instead, as on the phone, and so
+    does any other key pressed while the trigger is held: nothing is sent): what you said is transcribed on the device (Parakeet), judged by the shared rules (the phantom
     guard, the phrase that stops the agent) and sent to the open thread through the machine's `hear`. The thread's
     replies are read aloud in the Supertonic voice, a sentence at a time, and marked heard as they start; talking over
     a reply stops it and tells the agent how far you heard. The left shoulder button silences the reading. A thread
-    that asks for permission shows Allow and Deny. While you talk, what was heard so far is shown, transcribed
+    that asks for permission shows Allow and Deny. While the open thread's agent works there is a Stop button, which
+    ends its turn (the voice goes on; Mute is for that), and Send now appears when a message of yours waits for
+    the turn to end. While you talk, what was heard so far is shown, transcribed
     again about every second as the phone app does. A service in the foreground keeps the connection, the
     microphone and the voice while the screen is off or another app is in front. A thread with lines that wait
     unheard carries their number at its right end. A line of the conversation is tapped to hear it again (it
