@@ -130,6 +130,21 @@ class ServerBedTests {
         assertTrue(api.history(s.address).speaker.mine)
     }
 
+    // That a line said after a device has left stays unheard is the server's own test ("a device that leaves").
+    @Test fun leavingTellsTheServerAndEndsACallThatWaits() {
+        val api = ServerBed.api()
+        val at = api.stream(-1, 0).last
+        val waited = java.util.concurrent.atomic.AtomicLong(-1)
+        val began = System.nanoTime()
+        val waiting = thread { try { api.stream(at, 25) } catch (e: ServerError) {}; waited.set((System.nanoTime() - began) / 1_000_000) }
+        Thread.sleep(300)
+        assertTrue(api.leave(), "the server knows the call")
+        waiting.join(8_000)
+        assertTrue(waited.get() in 0..5_000, "the waiting call ended after ${waited.get()} ms")
+        assertFailsWith<ServerError.Unreachable> { api.sessions() }
+        assertTrue(!api.leave(), "a second leaving does nothing")
+    }
+
     @Test fun aPermissionRequestIsShownAndAnswered() {
         val api = ServerBed.api()
         val s = session(api, "release-notes")

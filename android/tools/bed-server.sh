@@ -12,6 +12,8 @@ REPO="$(cd "$D/../.." && pwd)"
 STATE="$TB/voice-server"
 PORT="${HV_BED_SERVER_PORT:-28443}"
 up() { [ -f "$STATE/pid" ] && kill -0 "$(cat "$STATE/pid")" 2>/dev/null; }
+# The server itself: the bun that listens on the port (the process started below is a wrapper around it).
+listener() { /usr/sbin/lsof -nP -a -c bun -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1; }
 case "${1:-}" in
 start)
   tb_core_up || { echo "bed-server: the test bed is not running (sh ios/tools/testbed/start.sh)" >&2; exit 1; }
@@ -29,10 +31,13 @@ start)
       up || { echo "bed-server: the server stopped at once; see $STATE/log" >&2; exit 1; }
       sleep 0.2
     done
+    L="$(listener)"; [ -z "$L" ] || echo "$L" > "$STATE/pid"
   fi
   echo "PORT=$PORT"; echo "STATE=$STATE" ;;
 stop)
   if up; then kill "$(cat "$STATE/pid")" 2>/dev/null || true; fi
+  L="$(listener)"; [ -z "$L" ] || kill "$L" 2>/dev/null || true
+  i=0; while /usr/bin/nc -z 127.0.0.1 "$PORT" 2>/dev/null && [ $i -lt 25 ]; do i=$((i + 1)); sleep 0.2; done
   rm -f "$STATE/pid"; echo "bed-server stopped" ;;
 *) echo "usage: bed-server.sh start|stop" >&2; exit 2 ;;
 esac

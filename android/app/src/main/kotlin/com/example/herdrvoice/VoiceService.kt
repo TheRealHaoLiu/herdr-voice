@@ -34,7 +34,10 @@ object Hub {
     fun mode(context: Context): String = prefs(context).getString("mode", Mode.STANDALONE) ?: Mode.STANDALONE
 
     /** The speech models are loaded once and kept across a change of mode: loading them takes seconds. */
-    private fun voice(app: Context): Voice = speech ?: Voice(app, java.io.File(app.getExternalFilesDir(null) ?: app.filesDir, "models")).also { speech = it }
+    fun voice(context: Context): Voice = speech ?: synchronized(this) {
+        val app = context.applicationContext
+        speech ?: Voice(app, java.io.File(app.getExternalFilesDir(null) ?: app.filesDir, "models")).also { speech = it }
+    }
 
     fun model(context: Context): AppModel = current.value ?: synchronized(this) { current.value ?: make(context).also { current.value = it } }
 

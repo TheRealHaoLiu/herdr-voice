@@ -48,13 +48,21 @@ client of a herdr-voice server (`../server`), as that server's web page works. F
     a reply stops it and tells the agent how far you heard. The left shoulder button silences the reading. A thread
     that asks for permission shows Allow and Deny. While you talk, what was heard so far is shown, transcribed
     again about every second as the phone app does. A service in the foreground keeps the connection, the
-    microphone and the voice while the screen is off or another app is in front.
+    microphone and the voice while the screen is off or another app is in front. A thread with lines that wait
+    unheard carries their number at its right end. A line of the conversation is tapped to hear it again (it
+    marks nothing, and lines that wait follow it); the line being read is tapped to skip it, and the lines that
+    wait follow ("Silence" drops those too). "Screen" shows what the open thread's agent has on its screen, as
+    text, read again every few seconds: by itself the app shows the terminal's last lines as herdr-core gives
+    them, as the phone app does; through a server it shows what the server gives, which is what the agent wrote
+    since the last message.
   - **Two screens**: on a device with two, "Both screens" opens a second copy of the screen on the other display;
     the device's first (upper) screen then shows the conversation in larger type and the other the threads and the
     buttons. "One screen" closes it. Nothing is put on the other screen unless that button is pressed.
   - **Settings**: mute; whether announcements from other threads are read; the pin (the reading stays on this
-    device whichever device you talk from); the voice (Supertonic, or Google's engine when it is installed); the
-    mode; and the machine or the server.
+    device whichever device you talk from); the voice (Supertonic, or Google's engine when it is installed), and
+    which speaker of it: Supertonic's ten are all in its one model, so choosing another fetches nothing, and
+    Google's are the English voices its engine has on the device (the same ones Android's own text-to-speech
+    settings offer); choosing one reads a few words in it; the mode; and the machine or the server.
   - **By itself** (`Model.kt`): the machine's form asks the machine for its host key, shows the fingerprint to
     compare, and connects only once you trust it; the same form shows the app's own public key, which goes into
     that machine's `authorized_keys` (the private key is made in the Android Keystore and never leaves it). On
@@ -67,7 +75,11 @@ client of a herdr-voice server (`../server`), as that server's web page works. F
     (sent with each line when a speech worker runs there) or one of the device's own; a line that comes without a
     voice is read by the device's own when its models are loaded. The words shown while talking are made on the
     device, for showing only. The server's access key is kept in the app's private storage. Muting is the
-    device's own: the server has no mute and counts a line as heard when it hands it over.
+    device's own: the server has no mute and counts a line as heard when it hands it over. On leaving the mode
+    (or going over to another server) the app tells the server so (`POST /api/leave`); a server that just stops
+    hearing from a device goes on counting it as connected for most of a minute, and in that time took the next
+    line for it and marked it heard, so that the app, by then working by itself, did not read it (seen on the
+    first switch back). A server from before that call still does this.
   - **Herdr Voice trial** (`TrialActivity.kt`): one screen that measures speech to text and text to speech and lets
     you try voices, and can try a connection to one machine (see "The connection on a device").
 
@@ -88,8 +100,10 @@ device's own voice in the client mode, a server whose key or certificate has cha
 - The settings a machine holds (the phrase for yes, how long lines are kept) and the stop phrase: the app uses the
   defaults and leaves the machine's `config` alone.
 - In the client mode: typing the pairing link on a device with no camera and no keyboard is slow (a computer can
-  hand it over with `adb`, see "On a device"); unheard counts are not shown (the server does not give them); a
-  message cannot be typed, so without a speech worker on the server nothing can be said.
+  hand it over with `adb`, see "On a device"); a message cannot be typed, so without a speech worker on the
+  server nothing can be said; a line is heard again in the server's voice only while the app still holds the
+  sound it came with (the lines of this run of the app, the oldest dropped first), else in the device's own.
+  The number of unheard lines needs a server that gives it (`unheard` in its session list).
 - Announcements are read and shown as a line of text; there is no notification for one, and nothing opens its thread.
 - The talk button with the screen off: tried, and the controller's button does not reach the app then (replies are
   still read). With another app in front it was not tried; a controller button goes only to the app in front. A

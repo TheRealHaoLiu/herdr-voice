@@ -7,6 +7,7 @@
 // Like `Model`, everything runs on one thread; the calls to the server block and are made off it.
 package com.example.herdrvoice
 
+import kotlin.concurrent.thread
 import android.content.Context
 import android.os.Build
 import herdrvoice.client.Ask
@@ -71,6 +72,10 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
     /** Lines the server handed over to be read aloud, in its order. */
     private val waiting = ArrayDeque<StreamItem>()
     private var playing: StreamItem? = null
+    /** A line the person asked to hear again: it is read next. */
+    private var again: StreamItem? = null
+    /** The server's voice of the lines it sent lately, to play one again; the oldest go when they add up to much. */
+    private val voices = LinkedHashMap<Pair<String, Long>, String>()
     private var phase = Phase.Idle
     private var live = ""
     private var liveJob: Job? = null
@@ -92,6 +97,8 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
         scope.cancel()
         voice.stop()
         recorder.stop()
+        // The server is told that this device no longer listens there; else it would take the next lines for it.
+        api?.let { thread(isDaemon = true, name = "herdr-voice-leave") { it.leave() } }
     }
 
     // Starting and pairing
@@ -132,6 +139,8 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
 
     private fun connect(p: Paired) {
         runJob?.cancel()
+        // A server that is being replaced by another is told; the same server keeps this device as it is.
+        api?.takeIf { it.server != p.server.trimEnd('/') }?.let { thread(isDaemon = true, name = "herdr-voice-leave") { it.leave() } }
         val made = try { ServerApi(p, deviceId, deviceName) } catch (e: ServerError) { status = e.message ?: "The server's certificate could not be read."; publish(); return }
         api = made
         runJob = scope.launch { run(made) }
@@ -145,7 +154,7 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
             try {
                 status = "Connecting to the voice server at $host…"; publish()
                 refreshSessions(api)
-                var after = io { api.stream(-1, 0, settings.announcements, wantsServerVoice) }.last
+                var after = io { api.stream(-1, 0, settings.announcements, wantsServerVoice, settings.muted) }.last
                 var epoch = 0L
                 online = true
                 status = "Connected to the voice server at $host."
@@ -163,7 +172,7 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
                     var failures = 0
                     while (true) {
                         val r = try {
-                            io { api.stream(after, 25, settings.announcements, wantsServerVoice) }
+                            io { api.stream(after, 25, settings.announcements, wantsServerVoice, settings.muted) }
                         } catch (e: ServerError.Unreachable) {
                             if (++failures >= 3) throw e
                             delay(1_000)
@@ -174,7 +183,7 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
                             // The server was restarted: its numbering began again, and it has forgotten which thread is open here.
                             say("the server restarted")
                             epoch = r.epoch
-                            after = io { api.stream(-1, 0, settings.announcements, wantsServerVoice) }.last
+                            after = io { api.stream(-1, 0, settings.announcements, wantsServerVoice, settings.muted) }.last
                             open?.let { reopen(api, it) }
                             continue
                         }
@@ -220,6 +229,10 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
         if (item.kind == "announcement" && item.address != open) {
             banner = Banner(item.address, item.seq, item.from, item.text)
         }
+        item.audio?.let { a ->
+            voices[item.address to item.seq] = a
+            while (voices.size > 1 && voices.values.sumOf { it.length.toLong() } > 16_000_000) voices.remove(voices.keys.first())
+        }
         // Muted, the line is only shown. The server already counts it as heard: it has no mute of its own.
         if (item.play && !settings.muted) waiting.addLast(item)
         if (item.play) say("to read: ${item.address} line ${item.seq}${if (item.audio != null) " (with the server's voice)" else ""}")
@@ -229,7 +242,7 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
 
     private fun pump() {
         if (phase != Phase.Idle || playing != null) return
-        val item = waiting.removeFirstOrNull() ?: return
+        val item = again?.also { again = null } ?: waiting.removeFirstOrNull() ?: return
         playing = item
         publish()
         scope.launch {
@@ -255,17 +268,64 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
     }
 
     override fun hush() = scope.launch {
+        again = null
         waiting.clear()
         voice.stop()
+    }
+
+    override fun skip() = scope.launch { voice.stop() }
+
+    /** The threads in which a message of this device waits for the agent's turn to end. */
+    private val waitingNow = HashSet<String>()
+
+    override fun sendNow() = scope.launch {
+        val id = open ?: return@launch
+        val a = api ?: return@launch tell("Not connected to the server.")
+        try {
+            val r = io { a.now(id) }
+            if (!r.sent) tell(r.error ?: "The agent did not take it.")
+            waitingNow -= id
+        } catch (e: ServerError) {
+            tell(e.message ?: "The server did not answer.")
+        }
+        publish()
+    }
+
+    /** What the server gives of the agent's screen: what it wrote since the last message, without its input box. */
+    override suspend fun screen(): String = withContext(main) {
+        val id = open ?: throw IllegalStateException("Choose a thread first.")
+        val a = api ?: throw IllegalStateException("Not paired with a server.")
+        try { io { a.screen(id) }.screen.trimEnd() } catch (e: ServerError) { throw IllegalStateException(e.message ?: "The server did not answer.") }
+    }
+
+    /** With the server's voice when this device still has it for that line, else with the device's own. */
+    override fun replay(seq: Long) = scope.launch {
+        val id = open ?: return@launch
+        val line = lines[seq] ?: return@launch
+        if (phase != Phase.Idle) return@launch
+        val kept = voices[id to seq]
+        if (kept == null && !voice.canRead) return@launch tell("This device no longer has that line's voice, and has none of its own loaded.")
+        again = StreamItem(id = -1, kind = "progress", address = id, seq = seq, text = line.words, play = true, say = line.words, audio = kept)
+        if (playing != null) voice.stop() else pump()
     }
 
     // Settings
 
     private fun keep(now: Settings) { settings = now; now.save(prefs) }
 
+    /**
+     * Mute: the voice stops and the server is told at once, so that the lines that come next stay unheard (a
+     * call that takes nothing off the stream). Unmuted, the open thread is opened again, which reads what waited.
+     */
     override fun setMuted(on: Boolean) = scope.launch {
         keep(settings.copy(muted = on))
         if (on) { waiting.clear(); voice.stop() }
+        publish()
+        val a = api ?: return@launch
+        try {
+            io { a.stream(-1, 0, settings.announcements, wantsServerVoice, on) }
+            if (!on) open?.let { reopen(a, it) }
+        } catch (e: ServerError) {}
         publish()
     }
 
@@ -373,6 +433,7 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
             // Sending drops what still waited of this thread; the line that was cut off is told by its last words.
             waiting.removeAll { it.address == id }
             val r = io { a.say(id, heard.heard, spoken = true, interrupted = heardTail) }
+            if (r.steered) waitingNow += id
             (r.error ?: r.note)?.let { tell(it) }
             if (r.ask != null) ask = r.ask
             try { reopen(a, id) } catch (e: ServerError) {}
@@ -432,8 +493,9 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
         val rows = sessions.map { s ->
             val request = if (s.address == id && asked != null && asked.permission && asked.can) PermissionRequest(s.address, s.app, asked.shown, asked.what) else null
             val name = if (s.machine.isEmpty() || s.machine == "This machine") s.displayName else "${s.displayName} (${s.machine})"
-            ThreadRow(s.address, s.address, name, s.status ?: "", 0, null, request)
+            ThreadRow(s.address, s.address, name, s.status ?: "", s.unheard, null, request)
         }
+        waitingNow.retainAll { w -> sessions.any { it.address == w && it.status == "working" && it.can_now } }
         val sp = speaker
         val where = when {
             id == null || sp == null -> ""
@@ -443,7 +505,7 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
         }
         state.value = Ui(
             status = status, online = online, speech = "", rows = rows, open = id, lines = lines.values.toList(), phase = phase, live = live,
-            reading = playing?.let { it.address to it.seq }, notice = notice, banner = banner, keyLine = "",
+            reading = playing?.let { it.address to it.seq }, canSendNow = id in waitingNow, notice = notice, banner = banner, keyLine = "",
             settings = settings, pinnedHere = pinnedHere, mode = Mode.CLIENT, where = where,
         )
     }

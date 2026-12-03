@@ -41,3 +41,11 @@ The full run, which also starts an isolated herdr-core and a loopback SSH server
 under `~/Library/Caches/herdr-voice-monorepo-build/` and stops them again:
 
     sh ios/tools/testbed/run-tests.sh
+
+## To look into
+
+- **Transcription on the phone is noticeably worse than on the Android device** (reported 2 December 2026: about
+  eight in ten of what the Android app gets right). Both use the same model, Parakeet TDT 0.6B v2: here through
+  FluidAudio, there through sherpa-onnx (int8). So the model is not the difference. Not yet looked at: which
+  microphone the recording came from (the phone's own, or a headset's hands-free microphone through the call way,
+  which is narrow-band), the sample rate conversion, and FluidAudio's version of the model against sherpa-onnx's.

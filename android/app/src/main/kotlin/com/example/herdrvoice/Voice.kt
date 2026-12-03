@@ -25,16 +25,80 @@ class Voice(private val context: Context, private val models: File, private val 
     @Volatile var choice: String = SUPERTONIC
         set(value) { field = value; if (value == GOOGLE) startSystem() }
 
+    // Which speaker of each voice reads is the device's own choice, the same in both modes of the app.
+    private val kept = context.getSharedPreferences("herdr-voice-voices", Context.MODE_PRIVATE)
+
+    /** Which of Supertonic's speakers reads, counted from 0. They are all in the one model: nothing is fetched for another. */
+    @Volatile var speaker: Int = kept.getInt("speaker", SPEAKER)
+        set(value) { field = value; kept.edit().putInt("speaker", value).apply() }
+
+    /** How many speakers Supertonic has. */
+    val speakers: Int get() = try { tts?.numSpeakers()?.takeIf { it > 0 } } catch (e: Throwable) { null } ?: 10
+
+    /** The name of the voice of Google's engine that reads, or null for the one the engine itself would use for US English. */
+    @Volatile var systemVoice: String? = kept.getString("systemVoice", null)
+        set(value) {
+            field = value
+            kept.edit().putString("systemVoice", value).apply()
+            if (systemReady) system?.let { useSystemVoice(it) }
+        }
+
+    /** One voice of Google's engine: its name there, and words for a list. */
+    class SystemVoice(val name: String, val shown: String)
+
+    /**
+     * The English voices of Google's engine that are on this device, for choosing one. Starts the engine when it
+     * is not running and waits a few seconds for it; an empty list when it is not on the device. Not for the main thread.
+     */
+    fun systemVoices(): List<SystemVoice> {
+        startSystem()
+        val giveUp = System.nanoTime() + 5_000_000_000
+        while (!systemReady && System.nanoTime() < giveUp) Thread.sleep(50)
+        val all = try { system?.voices } catch (e: Exception) { null } ?: return emptyList()
+        return all.filter { it.locale.language == "en" && !it.isNetworkConnectionRequired && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in (it.features ?: emptySet()) }
+            .sortedWith(compareBy({ it.locale.country != "US" }, { it.locale.country }, { it.name }))
+            // A name there is like "en-us-x-tpf-local": the letters in the middle are all that tells two apart.
+            .map { SystemVoice(it.name, "${it.locale.getDisplayCountry(Locale.US).ifEmpty { "English" }}: ${it.name.substringAfter("-x-", it.name).removeSuffix("-local")}") }
+    }
+
+    private fun useSystemVoice(engine: TextToSpeech) {
+        val wanted = systemVoice
+        val found = if (wanted == null) null else try { engine.voices?.firstOrNull { it.name == wanted } } catch (e: Exception) { null }
+        if (found != null) engine.voice = found else engine.language = Locale.US
+    }
+
     /** Starts Google's engine if it is on the device. It is named, because Android may hold another engine as its default. */
     private fun startSystem() {
         if (system != null) return
         system = TextToSpeech(context, { status ->
-            systemReady = status == TextToSpeech.SUCCESS
-            if (systemReady) system?.let {
-                it.language = Locale.US
+            val ok = status == TextToSpeech.SUCCESS
+            if (ok) system?.let {
+                useSystemVoice(it)
                 it.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             }
+            systemReady = ok
         }, GOOGLE_ENGINE)
+    }
+
+    /**
+     * Reads a few words in one of the two voices, to hear it before choosing it: whatever is being read stops.
+     * Returns false when that voice is not there (Google's engine is not on the device, or the models are not
+     * loaded yet). Not for the main thread.
+     */
+    fun sample(which: String, text: String = SAMPLE): Boolean {
+        stop()
+        if (which == GOOGLE) {
+            startSystem()
+            val giveUp = System.nanoTime() + 5_000_000_000
+            while (!systemReady && System.nanoTime() < giveUp) Thread.sleep(50)
+            val g = system
+            if (!systemReady || g == null) return false
+            readWithSystem(g, text)
+            return true
+        }
+        if (tts == null) return false
+        readWithOwn(text)
+        return true
     }
 
     val ready: Boolean get() = recognizer != null && tts != null
@@ -144,7 +208,7 @@ class Voice(private val context: Context, private val models: File, private val 
         try {
             for (sentence in Speech.sentences(text)) {
                 if (mine.stopped) break
-                val audio = t.generateWithConfigAndCallback(sentence, Speech.generation(VOICE, SPEAKER, STEPS), each)
+                val audio = t.generateWithConfigAndCallback(sentence, Speech.generation(VOICE, speaker, STEPS), each)
                 if (mine.stopped) break
                 player.write(audio.samples)
                 ends.add(player.written to sentence)
@@ -201,6 +265,7 @@ class Voice(private val context: Context, private val models: File, private val 
         const val GOOGLE_ENGINE = "com.google.android.tts"
         const val SPEAKER = 9
         const val STEPS = 5
+        const val SAMPLE = "This is how I sound when I read your agents' replies."
 
         // The library looks this method up by its exact signature, which a Kotlin lambda does not have.
         private val each: (FloatArray) -> Int = object : (FloatArray) -> Int {

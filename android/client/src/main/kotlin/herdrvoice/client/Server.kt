@@ -51,6 +51,8 @@ data class Session(
     val active_ms: Long = 0,
     val can_now: Boolean = false,
     val parent: String? = null,
+    /** How many of its lines wait unheard. A server from before it counted them gives none. */
+    val unheard: Int = 0,
 ) {
     /** The name the web page shows. */
     val displayName: String get() = listOf(name, title, folder).firstOrNull { !it.isNullOrBlank() } ?: address
@@ -92,6 +94,7 @@ data class SayReply(
     val status: String? = null, val note: String? = null, val command: Boolean = false, val steered: Boolean = false, val ask: Ask? = null,
 )
 @Serializable data class AnswerReply(val answered: Boolean = false, val changed: Boolean = false, val error: String? = null, val status: String? = null, val ask: Ask? = null)
+@Serializable data class NowReply(val sent: Boolean = false, val error: String? = null)
 @Serializable data class StopReply(val stopped: Boolean = false, val status: String? = null, val error: String? = null)
 @Serializable data class ScreenReply(val status: String = "", val screen: String = "", val blocked: Boolean = false, val ask: Ask? = null)
 
@@ -115,12 +118,17 @@ internal object Tls {
 internal val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
 /** One HTTPS call. Returns the body; a refusal becomes a `ServerError` with the server's words. */
-internal fun https(sockets: SSLSocketFactory, method: String, url: String, headers: Map<String, String>, body: ByteArray?, timeoutMs: Int): String {
+internal fun https(
+    sockets: SSLSocketFactory, method: String, url: String, headers: Map<String, String>, body: ByteArray?, timeoutMs: Int,
+    /** The calls in progress, so that another thread can end them. */
+    open: MutableSet<HttpsURLConnection>? = null,
+): String {
     val c = try { URI(url).toURL().openConnection() as HttpsURLConnection } catch (e: Exception) { throw ServerError.Unreachable() }
+    open?.add(c)
     try {
         c.sslSocketFactory = sockets
         c.requestMethod = method
-        c.connectTimeout = 10_000
+        c.connectTimeout = minOf(10_000, timeoutMs)
         c.readTimeout = timeoutMs
         c.useCaches = false
         for ((k, v) in headers) c.setRequestProperty(k, v)
@@ -141,7 +149,11 @@ internal fun https(sockets: SSLSocketFactory, method: String, url: String, heade
         throw if (e is javax.net.ssl.SSLHandshakeException || e is javax.net.ssl.SSLPeerUnverifiedException) ServerError.Certificate() else ServerError.Unreachable()
     } catch (e: IOException) {
         throw ServerError.Unreachable()
+    } catch (e: RuntimeException) {
+        // A call that another thread ended can fail in the middle of anything.
+        throw ServerError.Unreachable()
     } finally {
+        open?.remove(c)
         c.disconnect()
     }
 }
@@ -211,7 +223,26 @@ class ServerApi(paired: Paired, val deviceId: String, val deviceName: String) {
         // A header takes plain letters only; the server tidies the rest.
         headers["x-voice-name"] = deviceName.filter { it.code in 32..126 }
         if (contentType != null) headers["content-type"] = contentType
-        return https(sockets, method, server + path, headers, body, timeoutMs)
+        if (left) throw ServerError.Unreachable()
+        return https(sockets, method, server + path, headers, body, timeoutMs, open)
+    }
+
+    private val open: MutableSet<HttpsURLConnection> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    @Volatile private var left = false
+
+    /**
+     * This device stops listening. The server is told, so that it hands this device nothing more: a line handed
+     * over counts as heard, and without this the server would go on counting the device as connected for most of
+     * a minute. Every call still waiting is ended, and this object makes no more calls. A server from before it
+     * knew the call says "not found", which changes nothing here. Takes three seconds at most. Returns whether
+     * the server took it.
+     */
+    fun leave(): Boolean {
+        if (left) return false
+        val told = try { call("POST", "/api/leave", ByteArray(0), timeoutMs = 3_000); true } catch (e: ServerError) { false }
+        left = true
+        for (c in open) try { c.disconnect() } catch (e: Exception) {}
+        return told
     }
 
     private inline fun <reified T> parse(text: String): T =
@@ -231,8 +262,10 @@ class ServerApi(paired: Paired, val deviceId: String, val deviceName: String) {
      * something new. `announcements` tells the server whether this device takes announcements; `audio` whether
      * it wants the server's voice with the lines it is to read.
      */
-    fun stream(after: Long, waitSeconds: Int = 25, announcements: Boolean? = null, audio: Boolean = true): StreamReply {
-        val more = (if (announcements != null) "&announce=${if (announcements) 1 else 0}" else "") + (if (audio) "" else "&audio=0")
+    fun stream(after: Long, waitSeconds: Int = 25, announcements: Boolean? = null, audio: Boolean = true, muted: Boolean? = null): StreamReply {
+        // `muted`: this device reads nothing for now; its lines are shown and stay unheard (a server from before it knew this reads on).
+        val more = (if (announcements != null) "&announce=${if (announcements) 1 else 0}" else "") + (if (audio) "" else "&audio=0") +
+            (if (muted != null) "&muted=${if (muted) 1 else 0}" else "")
         return parse(call("GET", "/api/announcements?after=$after&wait=$waitSeconds$more", timeoutMs = (waitSeconds + 40) * 1000))
     }
 
@@ -249,6 +282,9 @@ class ServerApi(paired: Paired, val deviceId: String, val deviceName: String) {
         parse(call("POST", "/api/answer?${t(address)}&choice=${if (allow) "allow" else "deny"}", jsonBody { put("what", what) }, "application/json", 60_000))
 
     fun stop(address: String): StopReply = parse(call("POST", "/api/stop?${t(address)}", ByteArray(0), null, 30_000))
+
+    /** A message that waits for a working agent's turn to end is taken by it at once (the program's own key for that). */
+    fun now(address: String): NowReply = parse(call("POST", "/api/now?${t(address)}", ByteArray(0), null, 30_000))
 
     /** This device pins the reading to itself on every host, or lets the pin go. */
     fun pin(on: Boolean): PinState =

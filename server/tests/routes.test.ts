@@ -319,6 +319,8 @@ describe("which device speaks, heard marks, the pin", () => {
     await agentSay(run, "box", "t3", "Disk two is nearly full.");
     await Bun.sleep(1200);
     expect(await drain(hand, handLast)).toEqual([]);
+    const waiting = () => hand("/api/sessions").then(r => r.j.sessions.find((s: any) => s.address === "box/t3").unheard);
+    expect(await until(waiting, n => n === 2, 8000)).toBe(2); // the list says how many lines wait there
     const hist = (await hand("/api/history?t=box/t3")).j;
     expect(hist.items.map((x: any) => x.text)).toEqual(["check the disks"]); // the missed lines come by the stream instead
     expect(hist.reading).toBe(2);
@@ -326,6 +328,7 @@ describe("which device speaks, heard marks, the pin", () => {
     expect(got.map(x => [x.text, x.play, x.address])).toEqual([["Disk one is fine.", true, "box/t3"], ["Disk two is nearly full.", true, "box/t3"]]);
     const last = Number(record(run, "box", "t3").at(-1)![0]);
     expect((await until(() => note(run, "box"), n => n?.threads?.t3?.heard === last)).threads.t3.heard).toBe(last);
+    expect(await until(waiting, n => n === 0)).toBe(0);
     // opened again: nothing is missed now, the history shows both sides
     const again = (await hand("/api/history?t=box/t3")).j;
     expect(again.items.map((x: any) => [x.who, x.text])).toEqual([["me", "check the disks"], ["agent", "Disk one is fine."], ["agent", "Disk two is nearly full."]]);
@@ -436,4 +439,52 @@ describe("pictures and files", () => {
     const sent = (await sends("local/t7")).at(-1)!;
     expect(sent).toMatch(/^\[voice; typed\] \[image: .*\/puts\/t7\/photo\.jpg\] what is this$/);
   });
+});
+
+describe("a device that leaves", () => {
+  test("is handed nothing more, so a line after it has gone stays unheard; a stream of its that waits ends empty", async () => {
+    const gone = api(run, "leaver-1", "Leaver"), last = { v: -1 };
+    await gone("/api/pin", { body: { on: false } });
+    await setTerminal(run, "local/t41", { name: "late", cwd: "/w/late", turn: 0, ...JSON.parse(status("idle")) });
+    await gone("/api/history?t=t41"); await drain(gone, last);
+    expect((await gone("/api/say?t=t41", { body: { text: "are you there" } })).j.heard).toBe("are you there");
+    await agentSay(run, "local", "t41", "Here.");
+    expect((await items(gone, last)).map(x => [x.text, x.play])).toEqual([["Here.", true]]);
+    const seq = Number(record(run, "local", "t41").at(-1)![0]); // the line just read
+    expect((await until(() => note(run, "local"), n => n?.threads?.t41?.heard === seq)).threads.t41).toMatchObject({ heard: seq, from: "leaver-1" });
+
+    const waiting = gone(`/api/announcements?after=${last.v}&wait=20`), began = Date.now();
+    await Bun.sleep(200);
+    expect((await gone("/api/leave", { method: "POST" })).j).toEqual({ left: true });
+    expect((await waiting).j.items).toEqual([]);
+    expect(Date.now() - began).toBeLessThan(5000);
+
+    await agentSay(run, "local", "t41", "Still here.");
+    await Bun.sleep(2500); // several rounds of the watch
+    expect((await note(run, "local")).threads.t41.heard).toBe(seq);
+
+    // back again, as a new device: opening the thread reads what was missed
+    const again = { v: -1 };
+    await drain(gone, again); await gone("/api/history?t=t41");
+    expect((await items(gone, again)).map(x => [x.text, x.play])).toEqual([["Still here.", true]]);
+  }, 20000);
+});
+
+describe("a muted device", () => {
+  test("is shown its lines and reads none: they stay unheard, and are read when it opens the thread unmuted", async () => {
+    const quiet = api(run, "quiet-1", "Quiet"), last = { v: -1 };
+    await quiet("/api/pin", { body: { on: false } });
+    await setTerminal(run, "local/t42", { name: "hush", cwd: "/w/hush", turn: 0, ...JSON.parse(status("idle")) });
+    await quiet("/api/history?t=t42"); await drain(quiet, last);
+    expect((await quiet("/api/say?t=t42", { body: { text: "go on" } })).j.heard).toBe("go on");
+    const mine = Number(record(run, "local", "t42").at(-1)![0]);
+    await quiet("/api/announcements?after=-1&muted=1");
+    await agentSay(run, "local", "t42", "Said while muted.");
+    expect((await items(quiet, last)).map(x => [x.text, x.play])).toEqual([["Said while muted.", false]]);
+    await Bun.sleep(1500);
+    expect((await note(run, "local")).threads.t42.heard ?? 0).toBeLessThanOrEqual(mine);
+    await quiet("/api/announcements?after=-1&muted=0");
+    await quiet("/api/history?t=t42");
+    expect((await items(quiet, last)).map(x => [x.text, x.play])).toEqual([["Said while muted.", true]]);
+  }, 20000);
 });

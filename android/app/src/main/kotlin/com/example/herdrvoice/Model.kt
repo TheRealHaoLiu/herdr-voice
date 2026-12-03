@@ -9,6 +9,7 @@ package com.example.herdrvoice
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import herdrvoice.core.Who
 import herdrvoice.core.AgentThread
 import herdrvoice.core.Banner
 import herdrvoice.core.HerdrEvent
@@ -95,6 +96,14 @@ interface AppModel {
     fun talkUp(): Job
     fun talkCancel(): Job
     fun hush(): Job
+    /** Reads a line of the open thread aloud again. What is being read stops for it. */
+    fun replay(seq: Long): Job
+    /** Stops the line being read; the lines that wait follow. */
+    fun skip(): Job
+    /** The message that waits for the open thread's agent to finish its turn is taken by it at once. */
+    fun sendNow(): Job
+    /** What the open thread's agent has on its screen, as text. Throws with words for the person when it cannot be had. */
+    suspend fun screen(): String
     fun answer(allow: Boolean): Job
     fun dismissBanner(): Job
     fun setMuted(on: Boolean): Job
@@ -128,6 +137,8 @@ data class Ui(
     val live: String = "",
     /** The thread and line being read aloud. */
     val reading: Pair<String, Long>? = null,
+    /** A message of this device waits for the open thread's working agent, and the agent can be made to take it now. */
+    val canSendNow: Boolean = false,
     val notice: String? = null,
     val banner: Banner? = null,
     val keyLine: String = "",
@@ -362,7 +373,7 @@ class Model(private val app: Context, private val voice: Voice) : AppModel {
     /** Starts the next waiting line when nothing is being read and the person is not talking. */
     private fun pump() {
         if (phase != Phase.Idle || playing != null || !voice.ready) return
-        val u = reader.next() ?: return publish()
+        val u = again?.also { again = null } ?: reader.next() ?: return publish()
         playing = u
         publish()
         say("read ${u.terminal} line ${u.seq}${if (u.announcement) " (announcement)" else ""}")
@@ -386,8 +397,52 @@ class Model(private val app: Context, private val voice: Voice) : AppModel {
 
     /** Stops the voice and drops what was waiting. The lines that never started stay unheard. */
     override fun hush() = scope.launch {
+        again = null
         reader.hush()
         voice.stop()
+    }
+
+    override fun skip() = scope.launch { voice.stop() }
+
+    /** The threads in which a message of this device waits for the agent's turn to end. */
+    private val waitingNow = HashSet<String>()
+
+    override fun sendNow() = scope.launch {
+        val id = open ?: return@launch
+        val thread = threads.firstOrNull { it.id == id } ?: return@launch
+        val machine = vm ?: return@launch notice("Not connected to the machine.")
+        try {
+            val r = machine.sendNow(thread.terminal)
+            r.refusal?.let { notice(it) }
+            waitingNow -= id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice(plain(e))
+        }
+        publish()
+    }
+
+    /** The terminal's screen as herdr-core gives it, its last lines. */
+    override suspend fun screen(): String = withContext(main) {
+        val id = open ?: throw IllegalStateException("Choose a thread first.")
+        val thread = threads.firstOrNull { it.id == id } ?: throw IllegalStateException("That thread is no longer there.")
+        val machine = vm ?: throw IllegalStateException("Not connected to the machine.")
+        try { machine.screen(thread.terminal).trimEnd() } catch (e: Exception) { throw IllegalStateException(plain(e)) }
+    }
+
+    /** A line the person asked to hear again: it is read next, and marks nothing. */
+    private var again: Utterance? = null
+
+    override fun replay(seq: Long) = scope.launch {
+        val id = open ?: return@launch
+        val thread = threads.firstOrNull { it.id == id } ?: return@launch
+        val line = records[id]?.firstOrNull { it.seq == seq } ?: return@launch
+        if (phase != Phase.Idle) return@launch
+        if (!voice.ready) return@launch notice("The voice is not loaded yet.")
+        again = Utterance(id, thread.coreId, thread.terminal, seq, line.words, line.words, line.who == Who.Announce, marksHeard = false)
+        // The line being read stops, and the reading goes on with this one.
+        if (playing != null) voice.stop() else pump()
     }
 
     // Settings
@@ -516,8 +571,11 @@ class Model(private val app: Context, private val voice: Voice) : AppModel {
                     publish()
                     // Lines that were never played are told to the agent; the one that was cut off is told by its last words.
                     val unheard = reader.unheardCount(thread.id)
+                    val busy = thread.state == "working"
                     val sent = machine.deliver(thread.terminal, o.text, typed = false, heardTail = heardTail, unheardLines = unheard)
                     sent.reply.refusal?.let { notice(it) }
+                    // Sent to an agent in the middle of a turn, the message waits for the turn to end.
+                    if (busy && sent.reply.sent) waitingNow += thread.id
                     refreshNote()
                     refreshRecords(all = false)
                 }
@@ -577,8 +635,10 @@ class Model(private val app: Context, private val voice: Voice) : AppModel {
             val lines = records[t.id] ?: emptyList()
             ThreadRow(t.id, t.terminal, t.name, t.state, SpeakingRules.unheardLines(lines, heardOf(t)).size, lines.lastOrNull(), t.permission)
         }.sortedByDescending { it.last?.at ?: 0 }
+        waitingNow.retainAll { id -> threads.any { it.id == id && it.state == "working" } }
         val now = state.value
         state.value = now.copy(
+            canSendNow = open in waitingNow,
             status = status ?: now.status, online = online ?: now.online, rows = rows, open = open,
             settings = settings, pinnedHere = note?.let { Note.pin(it)?.device == deviceId } ?: false,
             lines = open?.let { records[it] } ?: emptyList(), phase = phase, live = live, reading = playing?.let { it.threadId to it.seq },

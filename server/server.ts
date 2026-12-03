@@ -134,7 +134,7 @@ async function tts(text: string): Promise<string | null> { // WAV, base64; null 
 type Item = { id: number; kind: "progress" | "announcement" | "me"; address: string; seq: number; at: number; who: string; from: string;
               relayed: string | null; text: string; file: boolean; play: boolean; spoken: string; audio?: string | null;
               deviceName?: string | null };
-type Client = { id: string; name: string; seen: number; open: string | null; announcements: boolean; wantAudio: boolean;
+type Client = { id: string; name: string; seen: number; open: string | null; announcements: boolean; wantAudio: boolean; muted: boolean;
                 outbox: Item[]; waiters: Set<() => void> };
 const clients = new Map<string, Client>();
 let itemSeq = 0;
@@ -150,7 +150,7 @@ function clientOf(req: Request): Client {
   const fresh = !c || !isLive(c);
   if (!c) {
     const named = (req.headers.get("x-voice-name") ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 60);
-    c = { id, name: named || (id.startsWith("page-") ? "Web page" : id), seen: 0, open: null, announcements: true, wantAudio: true, outbox: [], waiters: new Set() };
+    c = { id, name: named || (id.startsWith("page-") ? "Web page" : id), seen: 0, open: null, announcements: true, wantAudio: true, muted: false, outbox: [], waiters: new Set() };
     clients.set(id, c);
   }
   c.seen = Date.now();
@@ -199,11 +199,22 @@ async function setPin(pin: Pin | null) {
 
 /** Hands an item to a device; false when that line is already there (it is not handed over twice). */
 function push(c: Client, x: Omit<Item, "id">): boolean {
+  if (clients.get(c.id) !== c) return false; // it has left (see `leave`)
   if (c.outbox.some(o => o.address === x.address && o.seq === x.seq && o.kind === x.kind)) return false;
   c.outbox.push({ id: ++itemSeq, ...x });
   if (c.outbox.length > 300) c.outbox.shift();
   for (const wake of c.waiters) wake(); c.waiters.clear();
   return true;
+}
+/**
+ * A device says it has stopped listening (its app closed, or went over to working by itself). It is forgotten at once: without
+ * this it would count as connected for `LIVE_MS` more, and a line handed to it in that time would be marked heard though
+ * nobody heard it. A stream of its that is still waiting ends empty. Its next request makes it a new device again.
+ */
+function leave(c: Client) {
+  if (clients.get(c.id) === c) clients.delete(c.id);
+  c.outbox = [];
+  for (const wake of c.waiters) wake(); c.waiters.clear();
 }
 /** Lines up to `seq` were heard: in the note (never backwards) and on the host. Failures never fail what caused them. */
 async function heard(h: Host, tid: string, seq: number) {
@@ -212,7 +223,7 @@ async function heard(h: Host, tid: string, seq: number) {
 async function itemFor(h: Host, tid: string, l: RecordLine, c: Client, speaker: string | null, name: string): Promise<Omit<Item, "id">> {
   const address = h.address(tid);
   const isAnn = l.who === "announce";
-  const decision = c.id === speaker ? decide({ thread: address, isAnnouncement: isAnn }, { speakingThread: c.open, muted: false, announcements: c.announcements }) : "leaveUnheard";
+  const decision = c.id === speaker ? decide({ thread: address, isAnnouncement: isAnn }, { speakingThread: c.open, muted: c.muted, announcements: c.announcements }) : "leaveUnheard";
   const ft = fromTerminal(l);
   const relayed = ft && isSafeTerminalId(ft) ? await labelOf(h.address(ft)) : null;
   const shownAs = decision === "leaveUnheard" ? (isAnn ? "speakNext" : "speak") : decision;
@@ -439,6 +450,14 @@ async function sessions() {
                folder: String(t.cwd ?? "").split("/").filter(Boolean).pop() ?? "", active_ms: t.status_ms ?? t.created_ms ?? 0,
                can_now: has(String(st.app ?? ""), "now") });
   }
+  // how many lines wait unheard in each thread: the number a phone shows beside it
+  const notes = new Map<string, Note | null>();
+  for (const s of out) {
+    const a = parseAddr(s.address)!, key = a.machine ?? "", h = hostOf(a.machine);
+    if (!notes.has(key)) notes.set(key, await h.noteRead().then(r => r.note, () => null));
+    const n = notes.get(key);
+    s.unheard = n ? await unheardOf(h, a.tid, known.get(key)?.get(a.tid) ?? 0, noteMarks(n, a.tid)?.heard ?? null) : 0;
+  }
   const listed = new Set(out.map(s => s.address));
   const parents = new Map(out.map(s => [s.address, listedParent(s.address, byAddress, listed)]));
   for (const s of out) { // a loop among listed sessions: none of its members has a parent
@@ -447,6 +466,18 @@ async function sessions() {
     s.parent = p === s.address ? null : parents.get(s.address) ?? null;
   }
   return out.sort((x, y) => y.active_ms - x.active_ms);
+}
+// A thread's record is read only when its newest line is above the heard mark, and the count is kept until either moves.
+const unheardKept = new Map<string, { top: number; heard: number; n: number }>();
+async function unheardOf(h: Host, tid: string, top: number, heard: number | null): Promise<number> {
+  const mark = heard ?? 0;
+  if (top <= mark) return 0;
+  const key = h.address(tid), kept = unheardKept.get(key);
+  if (kept && kept.top === top && kept.heard === mark) return kept.n;
+  let n = 0;
+  try { n = unheardLines(await h.readRecord(tid, mark), heard).length; } catch { return kept?.n ?? 0; }
+  unheardKept.set(key, { top, heard: mark, n });
+  return n;
 }
 /** The session that started this one: herdr-core gives each terminal the id of the terminal that started it (`parent`, a
  * terminal of the same machine). The nearest ancestor that is itself listed, in the same address form; ancestors that are not
@@ -487,6 +518,7 @@ async function stream(c: Client, after: number, waitSecs: number) {
   if (after < 0) return { items: [], last: c.outbox.length ? c.outbox[0].id - 1 : itemSeq, epoch: EPOCH }; // a new client starts from now
   if (!c.outbox.length && waitSecs > 0)
     await new Promise<void>(res => { const t = setTimeout(res, Math.min(waitSecs, 30) * 1000); c.waiters.add(() => { clearTimeout(t); res(); }); });
+  if (clients.get(c.id) !== c) return { items: [], last: after, epoch: EPOCH }; // it left while this waited
   c.seen = Date.now();
   const items = [];
   for (const x of c.outbox.filter(x => x.id > after)) {
@@ -554,8 +586,11 @@ async function route(req: Request, server: any): Promise<Response> {
   }
   if (req.method === "GET" && u.pathname === "/api/announcements") {
     const ann = u.searchParams.get("announce"); if (ann === "0" || ann === "1") c.announcements = ann === "1";
+    // a muted device is shown its lines and reads none: they stay unheard, and are read when it opens the thread unmuted
+    const mu = u.searchParams.get("muted"); if (mu === "0" || mu === "1") c.muted = mu === "1";
     return json(await stream(c, Number(u.searchParams.get("after") ?? -1), Number(u.searchParams.get("wait") ?? 0)));
   }
+  if (req.method === "POST" && u.pathname === "/api/leave") { leave(c); return json({ left: true }); }
   if (req.method === "POST" && u.pathname === "/api/pin") {
     let on = true; try { on = (await req.json()).on !== false; } catch {}
     await setPin({ device: on ? c.id : null, at: Date.now() });

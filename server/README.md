@@ -140,7 +140,7 @@ Every route under `/api/` except `/api/pair` needs the access key (`x-voice-key`
 |---|---|
 | `POST /api/pair` `{code}` | the access key for a one-time code |
 | `POST /api/pair-code` | a one-time code (from this machine only, network mode only) |
-| `GET /api/sessions` | agents on this machine and on connected machines; the pin. Each session's `parent` is the address of the nearest listed session above it in herdr-core's `parent` chain (unlisted ancestors are passed over), or `null` |
+| `GET /api/sessions` | agents on this machine and on connected machines; the pin. Each session's `parent` is the address of the nearest listed session above it in herdr-core's `parent` chain (unlisted ancestors are passed over), or `null`. `unheard` is how many of its lines wait unheard (the note's heard mark against its record), for a badge beside it |
 | `GET /api/history?t=&limit=` | opens the thread: its record, both sides (the person's lines with `device` and `deviceName`); lines this device is to read now come on the stream instead; `speaker: {mine, name, pinned}` says where its replies are read aloud (display only) |
 | `GET /api/announcements?after=&wait=&announce=0\|1` | the device's stream (long poll): spoken lines of its open thread, announcements, the person's words from other devices; `play` says which to read aloud, `audio` is the voice when a worker is there |
 | `POST /api/hear` (a clip) | speech to text, with the phantom guard; the words as heard |
@@ -149,6 +149,8 @@ Every route under `/api/` except `/api/pair` needs the access key (`x-voice-key`
 | `POST /api/answer?t=&choice=allow\|deny` `{what}` | answers a permission request; `what` is the request as it was shown |
 | `POST /api/now?t=`, `POST /api/stop?t=` | send now, stop the turn |
 | `POST /api/pin` `{on}` | this device pins itself, or releases the pin, on every host |
+| `GET /api/announcements?…&muted=0\|1` | the same stream; `muted` says whether this device is muted, kept until it says otherwise. A muted device is still shown its lines, with `play` false, and they stay unheard; unmuted, it opens the thread again and what waited is read |
+| `POST /api/leave` | this device has stopped listening: it is forgotten at once, so no line is handed to it and counted as heard after it has gone; a stream of its that still waits ends empty. A device that just disappears counts as connected for 40 seconds more |
 | `GET /api/screen?t=`, `GET /api/file?t=&seq=` | state and screen text; a file an agent showed with `say --show` |
 
 ## The speech worker

@@ -24,7 +24,13 @@ import android.os.Bundle
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.graphics.drawable.GradientDrawable
+import android.text.TextPaint
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
+import android.widget.HorizontalScrollView
+import android.widget.FrameLayout
 import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
@@ -45,6 +51,8 @@ import android.widget.Toast
 import herdrvoice.core.Who
 import herdrvoice.ssh.HostKeyInfo
 import herdrvoice.ssh.SshEndpoint
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,6 +82,8 @@ class MainActivity : Activity() {
     private lateinit var listScroll: ScrollView
     private lateinit var live: TextView
     private lateinit var hush: Button
+    private lateinit var look: Button
+    private lateinit var takeNow: Button
     private lateinit var machine: Button
     private lateinit var screens: Button
     /** This screen was opened by the other one, for the app to be on both. */
@@ -93,13 +103,20 @@ class MainActivity : Activity() {
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         listScroll = ScrollView(this).apply { addView(list) }
         title = TextView(this).apply { textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(12), dp(6), dp(12), dp(6)) }
-        conversation = TextView(this).apply { textSize = 15f; setPadding(dp(12), dp(4), dp(12), dp(12)); setTextIsSelectable(false) }
+        conversation = TextView(this).apply {
+            textSize = 15f; setPadding(dp(12), dp(4), dp(12), dp(12)); setTextIsSelectable(false)
+            // A line is tapped to hear it again, and the one being read to stop it.
+            movementMethod = LinkMovementMethod.getInstance()
+            highlightColor = Color.argb(40, 255, 255, 255)
+        }
         conversationScroll = ScrollView(this).apply { addView(conversation) }
         live = TextView(this).apply { textSize = 16f; setTypeface(typeface, Typeface.ITALIC); setTextColor(Color.rgb(150, 210, 255)); setPadding(dp(12), dp(6), dp(12), dp(6)); visibility = View.GONE }
         talk = Button(this).apply { text = "Hold to talk"; textSize = 18f; isAllCaps = false }
         allow = Button(this).apply { text = "Allow"; isAllCaps = false; visibility = View.GONE }
         deny = Button(this).apply { text = "Deny"; isAllCaps = false; visibility = View.GONE }
-        hush = Button(this).apply { text = "Silence"; isAllCaps = false }
+        hush = Button(this).apply { text = "Mute"; isAllCaps = false }
+        look = Button(this).apply { text = "Screen"; isAllCaps = false; setOnClickListener { agentScreen() } }
+        takeNow = Button(this).apply { text = "Send now"; isAllCaps = false; visibility = View.GONE; setOnClickListener { model.sendNow() } }
         machine = Button(this).apply { text = "Settings"; isAllCaps = false; setOnClickListener { settings() } }
         screens = Button(this).apply { isAllCaps = false; setOnClickListener { toggleScreens() } }
 
@@ -111,7 +128,8 @@ class MainActivity : Activity() {
             }
             true
         }
-        hush.setOnClickListener { model.hush() }
+        // A switch whose state shows: muted, nothing is read and the button says so until it is pressed again.
+        hush.setOnClickListener { model.setMuted(shown?.settings?.muted != true) }
         allow.setOnClickListener { model.answer(true) }
         deny.setOnClickListener { model.answer(false) }
 
@@ -152,7 +170,7 @@ class MainActivity : Activity() {
         val now = part()
         if (now == arranged) return
         arranged = now
-        for (v in listOf(status, notice, listScroll, title, conversationScroll, live, talk, hush, allow, deny, machine, screens)) (v.parent as? ViewGroup)?.removeView(v)
+        for (v in listOf(status, notice, listScroll, title, conversationScroll, live, talk, hush, look, takeNow, allow, deny, machine, screens)) (v.parent as? ViewGroup)?.removeView(v)
         screens.text = if (Hub.both.value) "One screen" else "Both screens"
         screens.visibility = if (otherDisplay() != null) View.VISIBLE else View.GONE
         val big = now == Part.Conversation
@@ -163,9 +181,9 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             for ((v, p) in views) addView(v, p)
         }
-        val header = row(status to LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f), screens to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT), machine to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        val header = row(status to LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f), screens to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT), hush to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT), machine to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         val buttons = row(
-            talk to LinearLayout.LayoutParams(0, dp(64), 1f), hush to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)),
+            talk to LinearLayout.LayoutParams(0, dp(64), 1f), takeNow to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)), look to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)),
             allow to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)), deny to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)),
         ).apply { setPadding(dp(8), dp(4), dp(8), dp(8)) }
         fun column(build: LinearLayout.() -> Unit) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; build() }
@@ -177,11 +195,11 @@ class MainActivity : Activity() {
                     addView(header); addView(notice)
                     addView(LinearLayout(this@MainActivity).apply {
                         addView(listScroll, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-                        addView(column { addView(title); addView(conversationScroll, fill()); addView(live); addView(buttons) }, LinearLayout.LayoutParams(0, MATCH_PARENT, 2f))
+                        addView(column { addView(conversationScroll, fill()); addView(live); addView(buttons) }, LinearLayout.LayoutParams(0, MATCH_PARENT, 2f))
                     }, fill())
                 }
                 Part.Threads -> { addView(header); addView(notice); addView(listScroll, fill()); addView(live); addView(buttons) }
-                Part.Conversation -> { addView(title); addView(notice); addView(conversationScroll, fill()); addView(live) }
+                Part.Conversation -> { addView(notice); addView(conversationScroll, fill()); addView(live) }
             }
         })
         conversationScroll.post { conversationScroll.fullScroll(View.FOCUS_DOWN) }
@@ -266,6 +284,16 @@ class MainActivity : Activity() {
             addView(check("Keep the reading on this device, whichever device I talk from", ui.pinnedHere) { model.setPinned(it) })
             addView(heading("Voice"))
             addView(voices)
+            addView(Button(this@MainActivity).apply {
+                isAllCaps = false
+                text = "Supertonic's speaker: ${Hub.voice(this@MainActivity).speaker + 1}…"
+                setOnClickListener { chooseSpeaker { text = "Supertonic's speaker: ${Hub.voice(this@MainActivity).speaker + 1}…" } }
+            })
+            addView(Button(this@MainActivity).apply {
+                isAllCaps = false
+                text = "Google's voice…"
+                setOnClickListener { chooseSystemVoice() }
+            })
             addView(heading("How the app reaches your agents"))
             addView(modes)
             addView(heading(if (clientMode) "Server" else "Machine"))
@@ -285,6 +313,68 @@ class MainActivity : Activity() {
             form.postDelayed({ if (!isFinishing) settings() }, 300)
         }
         dialog.show()
+    }
+
+    /**
+     * What the open thread's agent has on its screen, as text, in a window over this one. It is read again every
+     * few seconds while the window is open. A terminal's lines are long: the text can be moved sideways.
+     */
+    private fun agentScreen() {
+        val ui = shown ?: return
+        val row = ui.rows.firstOrNull { it.id == ui.open } ?: return toast("Choose a thread first.")
+        val text = TextView(this).apply { typeface = Typeface.MONOSPACE; textSize = 11f; setPadding(dp(12), dp(8), dp(12), dp(8)); setTextIsSelectable(true); text = "Reading the screen…" }
+        val down = ScrollView(this).apply { addView(HorizontalScrollView(this@MainActivity).apply { addView(text) }) }
+        val dialog = AlertDialog.Builder(this).setTitle(row.name).setView(down).setPositiveButton("Close", null).create()
+        val reading = scope.launch {
+            var first = true
+            while (true) {
+                val now = try { model.screen().ifEmpty { "Nothing is on its screen." } } catch (e: IllegalStateException) { e.message ?: "The screen could not be read." }
+                // The newest lines are at the end: they are shown first, and after that the text stays where the person moved it.
+                val atEnd = first || down.scrollY + down.height >= text.height - dp(24)
+                if (text.text.toString() != now) { text.text = now; if (atEnd) down.post { down.fullScroll(View.FOCUS_DOWN) } }
+                first = false
+                delay(3_000)
+            }
+        }
+        dialog.setOnDismissListener { reading.cancel() }
+        dialog.show()
+    }
+
+    /** Reads a few words in a voice, off the main thread; says so when that voice is not there. */
+    private fun hear(which: String) {
+        val voice = Hub.voice(this)
+        scope.launch {
+            val there = withContext(Dispatchers.IO) { voice.sample(which) }
+            if (!there) toast(if (which == Voice.GOOGLE) "Google's voice is not on this device." else "The voice is not loaded yet.")
+        }
+    }
+
+    /** Supertonic's speakers, all in the one model: choosing one reads a few words in it. */
+    private fun chooseSpeaker(done: () -> Unit) {
+        val voice = Hub.voice(this)
+        val names = Array(voice.speakers) { "Speaker ${it + 1}" }
+        AlertDialog.Builder(this).setTitle("Supertonic's speaker")
+            .setSingleChoiceItems(names, voice.speaker.coerceIn(0, names.size - 1)) { _, which -> voice.speaker = which; hear(Voice.SUPERTONIC) }
+            .setPositiveButton("Done", null)
+            .setOnDismissListener { voice.stop(); done() }
+            .show()
+    }
+
+    /** The English voices of Google's engine on this device: choosing one reads a few words in it. */
+    private fun chooseSystemVoice() {
+        val voice = Hub.voice(this)
+        scope.launch {
+            val found = withContext(Dispatchers.IO) { voice.systemVoices() }
+            if (isFinishing) return@launch
+            if (found.isEmpty()) return@launch toast("Google's voice is not on this device.")
+            val names = arrayOf("The engine's own choice") + found.map { it.shown }
+            val at = found.indexOfFirst { it.name == voice.systemVoice } + 1
+            AlertDialog.Builder(this@MainActivity).setTitle("Google's voice")
+                .setSingleChoiceItems(names, at) { _, which -> voice.systemVoice = if (which == 0) null else found[which - 1].name; hear(Voice.GOOGLE) }
+                .setPositiveButton("Done", null)
+                .setOnDismissListener { voice.stop() }
+                .show()
+        }
     }
 
     /** Pairing with a herdr-voice server: the link its machine hands out, which holds a code that works once, for two minutes. */
@@ -372,7 +462,8 @@ class MainActivity : Activity() {
     private fun show(ui: Ui) {
         val before = shown
         shown = ui
-        status.text = listOf(ui.status, ui.speech).filter { it.isNotEmpty() }.joinToString("  ·  ") +
+        // The open thread is the marked one in the list; where its replies are read stands here, in the top line.
+        status.text = listOf(ui.status, ui.speech, ui.where).filter { it.isNotEmpty() }.joinToString("  ·  ") +
             if (ui.rows.isEmpty() && !ui.online && ui.keyLine.isNotEmpty()) "\nThis device's key: ${ui.keyLine}" else ""
         val banner = ui.banner?.let { "${it.name}: ${it.text}" }
         val words = listOfNotNull(ui.notice, banner).joinToString("\n")
@@ -384,15 +475,45 @@ class MainActivity : Activity() {
             list.removeAllViews()
             if (ui.rows.isEmpty()) list.addView(TextView(this).apply { text = if (ui.online) "No agents are running on this machine." else ""; setPadding(dp(12), dp(12), dp(12), dp(12)) })
             for (r in ui.rows) {
-                list.addView(Button(this).apply {
+                val button = Button(this).apply {
                     tag = r.id
                     isAllCaps = false
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    val mark = when { r.permission != null -> "Asks: ${r.permission.what}"; r.unheard > 0 -> "${r.unheard} unheard"; else -> r.state }
-                    text = "${if (r.id == ui.open) "▶ " else ""}${r.name}\n$mark"
+                    val mark = if (r.permission != null) "Asks: ${r.permission.what}" else r.state
+                    // A working agent and one that waits for the person stand out in the list.
+                    val colour = when {
+                        r.permission != null || r.state == "blocked" -> Color.rgb(255, 150, 130)
+                        r.state == "working" -> Color.rgb(255, 200, 90)
+                        r.state == "done" -> Color.rgb(140, 220, 150)
+                        else -> Color.rgb(165, 165, 175)
+                    }
+                    text = SpannableStringBuilder("${if (r.id == ui.open) "▶ " else ""}${r.name}\n").apply {
+                        val from = length
+                        append(if (r.state == "working" && r.permission == null) "● $mark" else mark)
+                        setSpan(ForegroundColorSpan(colour), from, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
                     if (r.id == ui.open) setTypeface(typeface, Typeface.BOLD)
+                    if (r.unheard > 0) setPadding(paddingLeft, paddingTop, dp(64), paddingBottom)
                     setOnClickListener { model.open(r.id) }
                     if (r.id == focused) post { requestFocus() }
+                }
+                // The thread's button, and over its right end how many of its lines wait unheard.
+                list.addView(FrameLayout(this).apply {
+                    addView(button, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                    if (r.unheard > 0) addView(TextView(this@MainActivity).apply {
+                        text = if (r.unheard > 99) "99+" else r.unheard.toString()
+                        contentDescription = "${r.unheard} unheard"
+                        textSize = 14f
+                        setTypeface(typeface, Typeface.BOLD)
+                        setTextColor(Color.rgb(20, 30, 40))
+                        gravity = Gravity.CENTER
+                        minWidth = dp(30)
+                        setPadding(dp(8), 0, dp(8), 0)
+                        background = GradientDrawable().apply { cornerRadius = dp(15).toFloat(); setColor(Color.rgb(150, 210, 255)) }
+                        // Above the button, which is raised; a touch on it goes to the button.
+                        elevation = dp(12).toFloat()
+                        outlineProvider = null
+                    }, FrameLayout.LayoutParams(WRAP_CONTENT, dp(30), Gravity.END or Gravity.CENTER_VERTICAL).apply { marginEnd = dp(18) })
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             }
         }
@@ -402,7 +523,17 @@ class MainActivity : Activity() {
         val request = row?.permission
         allow.visibility = if (request != null) View.VISIBLE else View.GONE
         deny.visibility = allow.visibility
+        takeNow.visibility = if (ui.canSendNow) View.VISIBLE else View.GONE
+        if (before?.settings?.muted != ui.settings.muted || before == null) {
+            hush.text = if (ui.settings.muted) "🔇 Muted" else "Mute"
+            hush.setTextColor(if (ui.settings.muted) Color.rgb(255, 200, 90) else talk.currentTextColor)
+            hush.setTypeface(null, if (ui.settings.muted) Typeface.BOLD else Typeface.NORMAL)
+        }
         if (before?.lines != ui.lines || before.reading != ui.reading || before.open != ui.open) {
+            // The newest line is brought into view when there is a new one or another thread; a change of the line
+            // being read alone (a line tapped to hear it again) leaves the text where the person had it.
+            val follow = before?.open != ui.open || before?.lines?.lastOrNull()?.seq != ui.lines.lastOrNull()?.seq
+            val at = conversationScroll.scrollY
             // The session's name is in the title, so the agent's lines carry no name: only the person's own lines
             // are marked, by "You" and a colour.
             conversation.text = SpannableStringBuilder().apply {
@@ -412,11 +543,12 @@ class MainActivity : Activity() {
                     when (l.who) { Who.Me -> append("You: "); Who.Announce -> append("Announcement: "); Who.Agent -> {} }
                     append(l.words)
                     if (l.who == Who.Me) setSpan(ForegroundColorSpan(Color.rgb(150, 210, 255)), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    else setSpan(LineTap(l.seq), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     append("\n\n")
                 }
                 if (request != null) append("Asks to be allowed: ").append(request.what).append("\n")
             }
-            conversationScroll.post { conversationScroll.fullScroll(View.FOCUS_DOWN) }
+            conversationScroll.post { if (follow) conversationScroll.fullScroll(View.FOCUS_DOWN) else conversationScroll.scrollTo(0, at) }
         }
         val heard = when {
             ui.live.isNotEmpty() -> ui.live
@@ -431,6 +563,15 @@ class MainActivity : Activity() {
             Phase.Transcribing -> "Working out what you said…"
             Phase.Sending -> "Sending…"
         }
+    }
+
+    /** A line of the conversation as something to tap: the one being read stops, another is read again. It looks like the text it is. */
+    private inner class LineTap(val seq: Long) : ClickableSpan() {
+        override fun onClick(widget: View) {
+            val ui = shown ?: return
+            if (ui.reading == (ui.open to seq)) model.skip() else model.replay(seq)
+        }
+        override fun updateDrawState(ds: TextPaint) {}
     }
 
     // The controller: the right shoulder button is the talk button, the left one silences the reading.
