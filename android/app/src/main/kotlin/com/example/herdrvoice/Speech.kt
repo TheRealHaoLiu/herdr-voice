@@ -209,6 +209,14 @@ class Recorder {
 
     val recording: Boolean get() = on
 
+    /** What has been recorded so far, while the recording goes on. */
+    fun soFar(): FloatArray = synchronized(chunks) {
+        val out = FloatArray(chunks.sumOf { it.size })
+        var i = 0
+        for (c in chunks) for (s in c) out[i++] = s / 32768f
+        out
+    }
+
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
         if (on) return false

@@ -5,7 +5,8 @@ device. It follows [`../CONTRACT.md`](../CONTRACT.md).
 
 Status: **a first app, tried on one device.** It connects to one machine, lists its agents, sends what you say to
 the open thread and reads the replies aloud; a lot of what the phone app does is still missing (see "Not there
-yet"). Three parts are here:
+yet"). It has two modes: by itself, as the phone app works (SSH to the machine, speech on the device), and as a
+client of a herdr-voice server (`../server`), as that server's web page works. Four parts are here:
 
 - `core/`: plain Kotlin with no Android in it, so its tests run on the computer that builds.
   - The rules the app shares with the phone app and the server (the phantom guard, the phrase for yes, the phrase
@@ -32,6 +33,12 @@ yet"). Three parts are here:
   herdr-core: the test bed of `ios/tools/testbed`, which they start (`sh ios/tools/testbed/stop.sh` stops it). They
   also run `:core`'s machine code there: a message goes through the host's own `hear` to the bed's fake agent, and
   its answer comes back in the record.
+- `client/`: the calls to a herdr-voice server, also plain Kotlin (`Server.kt`): pairing with a one-time code, the
+  server's own certificate authority as the only one trusted for it, sessions, a thread's record, the device's
+  stream, speech to text on the server, the person's words, Allow and Deny, stop, the pin. Its tests run against the
+  real server of this repository, started beside the test bed with the bed's fake agents behind it
+  (`tools/bed-server.sh`; it keeps a throwaway key under the bed's folder and listens on loopback only), and a
+  stand-in for the speech worker.
 - `app/`: the app, and beside it the trial it began as.
   - **Herdr Voice** (`MainActivity.kt`, `Model.kt`, `VoiceService.kt`, `Voice.kt`): the threads on the left, the open
     thread's conversation on the right. Hold the talk button, on screen or the controller's right shoulder button,
@@ -39,33 +46,56 @@ yet"). Three parts are here:
     guard, the phrase that stops the agent) and sent to the open thread through the machine's `hear`. The thread's
     replies are read aloud in the Supertonic voice, a sentence at a time, and marked heard as they start; talking over
     a reply stops it and tells the agent how far you heard. The left shoulder button silences the reading. A thread
-    that asks for permission shows Allow and Deny. "Machine…" names the one machine: the app asks it for its host
-    key, shows the fingerprint to compare, and connects only once you trust it; the same form shows the app's own
-    public key, which goes into that machine's `authorized_keys` (the private key is made in the Android Keystore
-    and never leaves it). A service in the foreground keeps the connection, the microphone and the voice while the
-    screen is off or another app is in front. On connecting, the app installs `host/say`, `host/hear`,
-    `host/instruction` and `programs/*` on the machine, as the phone app does (the build packs them in from their one
-    copy in the repository); a `config` already there is left as it is.
+    that asks for permission shows Allow and Deny. While you talk, what was heard so far is shown, transcribed
+    again about every second as the phone app does. A service in the foreground keeps the connection, the
+    microphone and the voice while the screen is off or another app is in front.
+  - **Two screens**: on a device with two, "Both screens" opens a second copy of the screen on the other display;
+    the device's first (upper) screen then shows the conversation in larger type and the other the threads and the
+    buttons. "One screen" closes it. Nothing is put on the other screen unless that button is pressed.
+  - **Settings**: mute; whether announcements from other threads are read; the pin (the reading stays on this
+    device whichever device you talk from); the voice (Supertonic, or Google's engine when it is installed); the
+    mode; and the machine or the server.
+  - **By itself** (`Model.kt`): the machine's form asks the machine for its host key, shows the fingerprint to
+    compare, and connects only once you trust it; the same form shows the app's own public key, which goes into
+    that machine's `authorized_keys` (the private key is made in the Android Keystore and never leaves it). On
+    connecting, the app installs `host/say`, `host/hear`, `host/instruction` and `programs/*` on the machine, as
+    the phone app does (the build packs them in from their one copy in the repository); a `config` already there
+    is left as it is.
+  - **Through a server** (`ClientModel.kt`): the app pairs with a herdr-voice server by the pairing link its
+    machine hands out, and from then on is one of its devices, like the web page: the server lists the agents,
+    says which lines this device reads aloud, transcribes what is said and judges it. The voice is the server's
+    (sent with each line when a speech worker runs there) or one of the device's own; a line that comes without a
+    voice is read by the device's own when its models are loaded. The words shown while talking are made on the
+    device, for showing only. The server's access key is kept in the app's private storage. Muting is the
+    device's own: the server has no mute and counts a line as heard when it hands it over.
   - **Herdr Voice trial** (`TrialActivity.kt`): one screen that measures speech to text and text to speech and lets
     you try voices, and can try a connection to one machine (see "The connection on a device").
 
 Tried on one device, a Retroid Pocket Duo (Android 16, arm64, 8 GB), on 2 December 2026: against the test bed
 through USB, then against a real Mac over Wi-Fi, where a spoken message reached a real agent and its reply was read
 aloud. With the screen off the app stayed in the foreground processor group and a reply of about eleven seconds of
-speech took under thirteen from its first word to the next line, so the voice was not slowed.
+speech took under thirteen from its first word to the next line, so the voice was not slowed. The words shown
+while talking and the two screens were tried there too. The client mode was tried the same day: paired with the
+test server through USB (the session list, a thread, a line arriving), then with the server the Mac helper runs,
+over Wi-Fi in its network mode, where the Mac transcribed what was said, a reply came in the server's voice and a
+reply that was cut short carried how far it was heard. Not tried on the device: Google's voice, mute, the pin, a
+device's own voice in the client mode, a server whose key or certificate has changed.
 
 ### Not there yet
 
 - More than one machine; removing a machine; a machine form that can be worked with the controller alone.
 - Starting a session, ending one, deleting a thread; pictures and files (`--show`); typing a message.
-- The pin and the choice of which device speaks; mute; the settings (the phrase for yes, how long lines are kept,
-  the stop phrase). The app uses the defaults and leaves the machine's `config` alone.
+- The settings a machine holds (the phrase for yes, how long lines are kept) and the stop phrase: the app uses the
+  defaults and leaves the machine's `config` alone.
+- In the client mode: typing the pairing link on a device with no camera and no keyboard is slow (a computer can
+  hand it over with `adb`, see "On a device"); unheard counts are not shown (the server does not give them); a
+  message cannot be typed, so without a speech worker on the server nothing can be said.
 - Announcements are read and shown as a line of text; there is no notification for one, and nothing opens its thread.
 - The talk button with the screen off: tried, and the controller's button does not reach the app then (replies are
   still read). With another app in front it was not tried; a controller button goes only to the app in front. A
   headset's button, as on the phone, is the likely way.
 - Pausing other apps' sound while a line is read (no audio focus is taken).
-- Google's voices as a second choice of voice; the two screens used as two; the rest of the controller.
+- The rest of the controller: the menus, the list and the settings want touch.
 - Whether a program's permission requests can be answered (`ProgramDescriptions`): Allow and Deny are always shown.
 - Seen once: on first pointing the app at the Mac over Wi-Fi, connecting failed with "no route to host" for about
   forty seconds and then worked on a retry by itself; not understood.
@@ -80,6 +110,7 @@ Needs a JDK (17 or newer) and the Android SDK with platform 36 and its build too
     sh android/build.sh              # the debug app; prints where the APK is
     sh android/build.sh :core:test   # the tests of the rules and of the calls, on this computer
     sh android/build.sh :ssh:test    # the connection's tests; starts the test bed of ios/tools/testbed
+    sh android/build.sh :client:test # the server calls' tests; starts the bed and a server beside it (needs bun)
 
 Everything built or downloaded stays in `~/Library/Caches/herdr-voice-monorepo-build/android`
 (`HERDR_VOICE_ANDROID_BUILD`), never in the working copy: build products, Gradle's own files, the models.
@@ -94,7 +125,8 @@ it the app is `com.example.herdrvoice`.
 
 Then open **Herdr Voice**, allow the microphone and notifications, and name the machine under "Machine…". The app
 writes what it does to `app.log` in its folder (`/sdcard/Android/data/<app id>/files/`), and its public key to
-`ssh-key.pub` there. To try it against the test bed of `ios/tools/testbed` instead of a real machine: `sh start.sh`
+`ssh-key.pub` there. For the client mode, choose it in Settings and pair there, or hand the pairing link over from
+the computer: `adb shell am start -n <app id>/.MainActivity --es pair "<link>"`. To try it against the test bed of `ios/tools/testbed` instead of a real machine: `sh start.sh`
 and `sh seed.sh` there, `sh add-key.sh` with the app's public key, `adb reverse tcp:22832 tcp:22832`, and name the
 machine `127.0.0.1`, port 22832.
 

@@ -15,12 +15,40 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /** The one model of the process, shared by the service and the screens. */
 object Hub {
-    @Volatile private var made: Model? = null
-    fun model(context: Context): Model = made ?: synchronized(this) {
-        made ?: Model(context.applicationContext).also { made = it; it.start() }
+    /** Whether the person asked for the app on both screens. */
+    val both = MutableStateFlow(false)
+    /** The displays on which the app's screen is showing now. */
+    val showing = MutableStateFlow<Set<Int>>(emptySet())
+
+    private val current = MutableStateFlow<AppModel?>(null)
+    /** The model in use; another one after the mode changes. */
+    val models: StateFlow<AppModel?> get() = current
+    @Volatile private var speech: Voice? = null
+
+    private fun prefs(context: Context) = context.applicationContext.getSharedPreferences("herdr-voice", Context.MODE_PRIVATE)
+    fun mode(context: Context): String = prefs(context).getString("mode", Mode.STANDALONE) ?: Mode.STANDALONE
+
+    /** The speech models are loaded once and kept across a change of mode: loading them takes seconds. */
+    private fun voice(app: Context): Voice = speech ?: Voice(app, java.io.File(app.getExternalFilesDir(null) ?: app.filesDir, "models")).also { speech = it }
+
+    fun model(context: Context): AppModel = current.value ?: synchronized(this) { current.value ?: make(context).also { current.value = it } }
+
+    private fun make(context: Context): AppModel {
+        val app = context.applicationContext
+        return if (mode(app) == Mode.CLIENT) ClientModel(app, voice(app)).also { it.start() } else Model(app, voice(app)).also { it.start() }
+    }
+
+    /** Changes the mode: the model in use stops and the other kind takes its place. */
+    fun setMode(context: Context, mode: String): AppModel = synchronized(this) {
+        if (mode(context) == mode) return model(context)
+        current.value?.shutdown()
+        prefs(context).edit().putString("mode", mode).apply()
+        make(context).also { current.value = it }
     }
 }
 

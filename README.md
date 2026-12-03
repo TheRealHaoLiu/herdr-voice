@@ -21,7 +21,7 @@ tests.
 | `programs/` | One description per agent program (Claude Code, Codex, opencode) | yes |
 | `speech/` | Shared code for transcription, voice and the rules that need the sound | no |
 | `ios/` | The phone app | moved in, slimmed down and sending through `hear`; in use on one phone |
-| `android/` | An Android app, shaped like the phone app | a first app, tried on one device: one machine, its threads, hold a button to talk, replies read aloud on the device, with the screen off too; much of what the phone app does is still missing (`android/README.md`) |
+| `android/` | An Android app, shaped like the phone app | a first app, tried on one device: one machine, its threads, hold a button to talk with the words shown as they are heard, replies read aloud on the device, with the screen off too; two screens used as two; and a second mode as a client of the server, like its web page; much of what the phone app does is still missing (`android/README.md`) |
 | `mac/` | A Herdr mod and a small native helper | the helper is in use on one Mac (talk key, floating panel, the voice, and it starts the server); the mod's read-only thread panel has not been run |
 | `server/` | An optional gateway for a web page and thin clients | moved in and following the contract; in use on one Mac, started by the Mac helper, with real agents and the page in a browser |
 | `clients/` | Thin clients for other devices | one, for a small handheld Linux device; not yet tried on the device |

@@ -7,6 +7,7 @@
 package com.example.herdrvoice
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import herdrvoice.core.AgentThread
 import herdrvoice.core.Banner
@@ -16,6 +17,8 @@ import herdrvoice.core.LinkError
 import herdrvoice.core.MachineLink
 import herdrvoice.core.Note
 import herdrvoice.core.PermissionRequest
+import herdrvoice.core.Pin
+import herdrvoice.core.PinSync
 import herdrvoice.core.Reader
 import herdrvoice.core.RecordLine
 import herdrvoice.core.SpeakingRules
@@ -35,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +56,59 @@ data class SavedMachine(val host: String, val port: Int, val user: String, val h
 
 enum class Phase { Idle, Recording, Transcribing, Sending }
 
+/** What the person chose in the settings. Kept on the device. */
+data class Settings(
+    /** Nothing is read aloud; lines wait as unheard. */
+    val muted: Boolean = false,
+    /** An announcement in another thread is read aloud. */
+    val announcements: Boolean = true,
+    /** `Voice.SUPERTONIC` or `Voice.GOOGLE`. */
+    val voice: String = Voice.SUPERTONIC,
+    /** In the client mode: `Voice.SERVER`, or one of the two above. */
+    val clientVoice: String = Voice.SERVER,
+) {
+    fun save(prefs: SharedPreferences) {
+        prefs.edit().putBoolean("muted", muted).putBoolean("announcements", announcements).putString("voice", voice).putString("clientVoice", clientVoice).apply()
+    }
+
+    companion object {
+        fun load(prefs: SharedPreferences) = Settings(
+            prefs.getBoolean("muted", false), prefs.getBoolean("announcements", true),
+            prefs.getString("voice", Voice.SUPERTONIC) ?: Voice.SUPERTONIC, prefs.getString("clientVoice", Voice.SERVER) ?: Voice.SERVER,
+        )
+    }
+}
+
+/** The two ways the app reaches the agents. */
+object Mode {
+    /** By itself: SSH to the machine, speech on this device. */
+    const val STANDALONE = "standalone"
+    /** Through a herdr-voice server, as its web page does: the server transcribes and can send the voice. */
+    const val CLIENT = "client"
+}
+
+/** What a screen asks of the app, in either mode. */
+interface AppModel {
+    val ui: StateFlow<Ui>
+    fun open(id: String): Job
+    fun talkDown(): Job
+    fun talkUp(): Job
+    fun talkCancel(): Job
+    fun hush(): Job
+    fun answer(allow: Boolean): Job
+    fun dismissBanner(): Job
+    fun setMuted(on: Boolean): Job
+    fun setAnnouncements(on: Boolean): Job
+    fun setVoice(name: String): Job
+    fun setPinned(on: Boolean): Job
+    /** The app is changing to the other mode: everything stops. */
+    fun shutdown()
+}
+
+/** This device as others see it: an id made once, and a name people recognise. */
+fun deviceIdOf(prefs: SharedPreferences): String =
+    prefs.getString("device", null) ?: ("android-" + UUID.randomUUID().toString().take(8)).also { prefs.edit().putString("device", it).apply() }
+
 /** A thread as the list shows it. */
 data class ThreadRow(
     val id: String, val terminal: String, val name: String, val state: String, val unheard: Int, val last: RecordLine?,
@@ -67,15 +124,23 @@ data class Ui(
     val open: String? = null,
     val lines: List<RecordLine> = emptyList(),
     val phase: Phase = Phase.Idle,
+    /** What was heard so far of what the person is saying. */
+    val live: String = "",
     /** The thread and line being read aloud. */
     val reading: Pair<String, Long>? = null,
     val notice: String? = null,
     val banner: Banner? = null,
     val keyLine: String = "",
+    val settings: Settings = Settings(),
+    /** The reading is pinned to this device: it reads whichever device the person spoke from. */
+    val pinnedHere: Boolean = false,
+    val mode: String = Mode.STANDALONE,
+    /** Where the open thread's replies are read aloud, in words, when that is known. */
+    val where: String = "",
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class Model(private val app: Context) {
+class Model(private val app: Context, private val voice: Voice) : AppModel {
     private val main = Dispatchers.Default.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + main)
     private val prefs = app.getSharedPreferences("herdr-voice", Context.MODE_PRIVATE)
@@ -83,15 +148,14 @@ class Model(private val app: Context) {
     private val log = File(files, "app.log")
 
     private val state = MutableStateFlow(Ui())
-    val ui: StateFlow<Ui> get() = state
+    override val ui: StateFlow<Ui> get() = state
 
-    /** This device in the shared note: an id made once, and a name people recognise. */
-    val deviceId: String = prefs.getString("device", null) ?: ("android-" + UUID.randomUUID().toString().take(8)).also { prefs.edit().putString("device", it).apply() }
+    val deviceId: String = deviceIdOf(prefs)
     val deviceName: String = Build.MODEL ?: "Android"
 
-    private val voice = Voice(File(files, "models"))
+    private var settings = Settings.load(prefs).also { voice.choice = it.voice }
     private val recorder = Recorder()
-    private val reader = Reader(deviceId)
+    private val reader = Reader(deviceId, settings.muted, settings.announcements)
 
     private var key: SshKey? = null
     private var machine: SavedMachine? = null
@@ -107,12 +171,20 @@ class Model(private val app: Context) {
     /** What the person had heard of a line when they started talking over it, for the message's note. */
     private var heardTail: String? = null
     private var noticeJob: Job? = null
+    private var live = ""
+    private var liveJob: Job? = null
 
     private fun say(line: String) {
         try { log.appendText("${System.currentTimeMillis()} $line\n") } catch (_: Exception) {}
     }
 
     private fun plain(e: Throwable): String = e.message?.takeIf { it.isNotBlank() } ?: "Something went wrong (${e.javaClass.simpleName})."
+
+    override fun shutdown() {
+        scope.cancel()
+        voice.stop()
+        recorder.stop()
+    }
 
     // Starting
 
@@ -313,15 +385,57 @@ class Model(private val app: Context) {
     }
 
     /** Stops the voice and drops what was waiting. The lines that never started stay unheard. */
-    fun hush() = scope.launch {
+    override fun hush() = scope.launch {
         reader.hush()
         voice.stop()
+    }
+
+    // Settings
+
+    private fun keep(now: Settings) {
+        settings = now
+        now.save(prefs)
+    }
+
+    /** Mute: the voice stops and lines wait as unheard; unmuting reads the open thread's waiting lines. */
+    override fun setMuted(on: Boolean) = scope.launch {
+        keep(settings.copy(muted = on))
+        reader.setMuted(on)
+        if (on) voice.stop()
+        speakPending()
+    }
+
+    override fun setAnnouncements(on: Boolean) = scope.launch {
+        keep(settings.copy(announcements = on))
+        reader.setAnnouncements(on)
+        publish()
+    }
+
+    override fun setVoice(name: String) = scope.launch {
+        keep(settings.copy(voice = name))
+        voice.choice = name
+        publish()
+    }
+
+    /** Pins the reading to this device, or lets it go again (it then follows the device the person spoke from). */
+    override fun setPinned(on: Boolean) = scope.launch {
+        val machine = vm ?: return@launch notice("Not connected, so the pin was not changed.")
+        try {
+            // Letting go is a pin with no device and the time of now, so that it wins over an older pin elsewhere.
+            PinSync.set(Pin(if (on) deviceId else null, System.currentTimeMillis()), listOf(machine))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            notice(plain(e))
+        }
+        refreshNote()
+        speakPending()
     }
 
     // Threads
 
     /** The person opens a thread: it becomes the one that is read aloud and the one the talk button speaks to. */
-    fun open(id: String) = scope.launch {
+    override fun open(id: String) = scope.launch {
         open = id
         val old = reader.open(id)
         if (old != null && playing?.threadId == old) voice.stop()
@@ -331,12 +445,12 @@ class Model(private val app: Context) {
         speakPending()
     }
 
-    fun dismissBanner() = scope.launch { publish(banner = null, clearBanner = true) }
+    override fun dismissBanner() = scope.launch { publish(banner = null, clearBanner = true) }
 
     // Talking
 
     /** The talk button goes down: whatever is being read stops, and the microphone opens. */
-    fun talkDown() = scope.launch {
+    override fun talkDown() = scope.launch {
         if (phase != Phase.Idle) return@launch
         if (open == null) return@launch notice("Open a thread first: that is who you talk to.")
         if (!voice.ready) return@launch notice("Speech is still loading.")
@@ -344,16 +458,42 @@ class Model(private val app: Context) {
         phase = Phase.Recording
         if (playing != null) voice.stop()
         reader.hush()
+        live = ""
         if (!recorder.start()) {
             phase = Phase.Idle
             notice("The microphone could not be opened.")
+        } else {
+            liveJob = scope.launch { showWordsWhileTalking() }
         }
         publish()
     }
 
+    /**
+     * While the person talks, what they have said so far is transcribed again and again and shown, as the
+     * phone app does: about every second at first, less often as the recording grows.
+     */
+    private suspend fun showWordsWhileTalking() {
+        while (phase == Phase.Recording) {
+            val seconds = recorder.soFar().size / 16000.0
+            delay((maxOf(0.7, seconds / 5) * 1000).toLong())
+            if (phase != Phase.Recording) return
+            val clip = recorder.soFar()
+            if (clip.size <= 8000) continue
+            val words = try {
+                withContext(Dispatchers.IO) { voice.transcribe(clip) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                continue
+            }
+            if (phase == Phase.Recording) { live = words; publish() }
+        }
+    }
+
     /** The talk button comes up: what was said is transcribed, judged by the rules and sent to the open thread. */
-    fun talkUp() = scope.launch {
+    override fun talkUp() = scope.launch {
         if (phase != Phase.Recording) return@launch
+        liveJob?.cancel()
         val samples = recorder.stop() ?: FloatArray(0)
         val id = open
         val thread = threads.firstOrNull { it.id == id }
@@ -363,6 +503,7 @@ class Model(private val app: Context) {
         try {
             val text = withContext(Dispatchers.IO) { voice.transcribe(samples) }
             say("heard ${samples.size / 16000.0} s")
+            live = text
             when (val o = StopPhrase.outcomeOf(text, samples, true, null, StopPhrase.stopInUse(null, null))) {
                 is StopPhrase.Outcome.Dropped -> notice(VoiceGuard.droppedNotice(o.heard, o.reason))
                 is StopPhrase.Outcome.StopAgent -> {
@@ -388,6 +529,7 @@ class Model(private val app: Context) {
             notice(plain(e))
         } finally {
             heardTail = null
+            live = ""
             phase = Phase.Idle
             publish()
             speakPending()
@@ -395,16 +537,18 @@ class Model(private val app: Context) {
     }
 
     /** Throws away what is being recorded. */
-    fun talkCancel() = scope.launch {
+    override fun talkCancel() = scope.launch {
         if (phase != Phase.Recording) return@launch
+        liveJob?.cancel()
         recorder.stop()
+        live = ""
         phase = Phase.Idle
         publish()
         speakPending()
     }
 
     /** Answers the open thread's permission request, naming the request the person was shown. */
-    fun answer(allow: Boolean) = scope.launch {
+    override fun answer(allow: Boolean) = scope.launch {
         val thread = threads.firstOrNull { it.id == open } ?: return@launch
         val request = thread.permission ?: return@launch
         val machine = vm ?: return@launch notice("Not connected.")
@@ -436,7 +580,8 @@ class Model(private val app: Context) {
         val now = state.value
         state.value = now.copy(
             status = status ?: now.status, online = online ?: now.online, rows = rows, open = open,
-            lines = open?.let { records[it] } ?: emptyList(), phase = phase, reading = playing?.let { it.threadId to it.seq },
+            settings = settings, pinnedHere = note?.let { Note.pin(it)?.device == deviceId } ?: false,
+            lines = open?.let { records[it] } ?: emptyList(), phase = phase, live = live, reading = playing?.let { it.threadId to it.seq },
             banner = if (clearBanner) null else banner,
         )
     }

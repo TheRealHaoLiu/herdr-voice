@@ -15,4 +15,5 @@ dependencyResolutionManagement {
 rootProject.name = "herdr-voice-android"
 include(":core")
 include(":ssh")
+include(":client")
 include(":app")

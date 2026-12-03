@@ -57,6 +57,7 @@ androidComponents {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":client"))
     // So the screen can follow the model on Android's main thread.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation(project(":ssh"))

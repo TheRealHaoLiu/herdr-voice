@@ -1,8 +1,11 @@
 // The app's screen: the threads on the left, the open thread's conversation on the right, and the talk button.
+// On a device with two screens "Both screens" opens a second copy of this screen on the other display: the
+// device's first (upper) screen then shows the conversation, and the other the threads and the buttons.
 // Plain views, laid out in code. On a device with a controller the right shoulder button is the talk button
 // (hold it, talk, let go) and the left one silences the reading.
 //
-// "Machine…" names the one machine the app talks to: it asks the machine for its host key, shows the key's
+// "Settings" holds mute, announcements, the pin, the choice of voice and the machine. The machine's form names
+// the one machine the app talks to: it asks the machine for its host key, shows the key's
 // fingerprint to compare, and connects only once the person trusts it. The key to add to that machine's
 // authorized_keys is shown there and written to ssh-key.pub in the app's folder. A computer can set the machine too:
 //   adb shell am start -n com.example.herdrvoice/.MainActivity --es host H --ei port 22 --es user U --es hostkey "ssh-ed25519 AAAA…"
@@ -10,22 +13,32 @@ package com.example.herdrvoice
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityOptions
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -36,11 +49,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private lateinit var model: Model
+    /** The model in use: another one after the mode changes. */
+    private val model: AppModel get() = Hub.model(this)
+    /** The same, when the app is in the mode that has it. */
+    private val standalone: Model? get() = model as? Model
+    private val client: ClientModel? get() = model as? ClientModel
     private lateinit var status: TextView
     private lateinit var list: LinearLayout
     private lateinit var talk: Button
@@ -49,6 +71,14 @@ class MainActivity : Activity() {
     private lateinit var title: TextView
     private lateinit var conversation: TextView
     private lateinit var conversationScroll: ScrollView
+    private lateinit var listScroll: ScrollView
+    private lateinit var live: TextView
+    private lateinit var hush: Button
+    private lateinit var machine: Button
+    private lateinit var screens: Button
+    /** This screen was opened by the other one, for the app to be on both. */
+    private var companion = false
+    private var arranged: Part? = null
     private lateinit var notice: TextView
     private var shown: Ui? = null
     private var talkKeyDown = false
@@ -57,46 +87,21 @@ class MainActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
+        companion = intent?.getBooleanExtra("companion", false) == true
         status = TextView(this).apply { textSize = 13f; setPadding(dp(12), dp(8), dp(12), dp(4)) }
         notice = TextView(this).apply { textSize = 14f; setTextColor(Color.rgb(255, 200, 90)); setPadding(dp(12), dp(4), dp(12), dp(4)); visibility = View.GONE }
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listScroll = ScrollView(this).apply { addView(list) }
         title = TextView(this).apply { textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(12), dp(6), dp(12), dp(6)) }
         conversation = TextView(this).apply { textSize = 15f; setPadding(dp(12), dp(4), dp(12), dp(12)); setTextIsSelectable(false) }
         conversationScroll = ScrollView(this).apply { addView(conversation) }
+        live = TextView(this).apply { textSize = 16f; setTypeface(typeface, Typeface.ITALIC); setTextColor(Color.rgb(150, 210, 255)); setPadding(dp(12), dp(6), dp(12), dp(6)); visibility = View.GONE }
         talk = Button(this).apply { text = "Hold to talk"; textSize = 18f; isAllCaps = false }
         allow = Button(this).apply { text = "Allow"; isAllCaps = false; visibility = View.GONE }
         deny = Button(this).apply { text = "Deny"; isAllCaps = false; visibility = View.GONE }
-        val hush = Button(this).apply { text = "Silence"; isAllCaps = false }
-
-        val right = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(title)
-            addView(conversationScroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(LinearLayout(this@MainActivity).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), dp(4), dp(8), dp(8))
-                addView(talk, LinearLayout.LayoutParams(0, dp(64), 1f))
-                addView(hush, LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)))
-                addView(allow, LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)))
-                addView(deny, LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)))
-            })
-        }
-        val body = LinearLayout(this).apply {
-            addView(ScrollView(this@MainActivity).apply { addView(list) }, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            addView(right, LinearLayout.LayoutParams(0, MATCH_PARENT, 2f))
-        }
-        val machine = Button(this).apply { text = "Machine…"; isAllCaps = false; setOnClickListener { askMachine() } }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
-            addView(LinearLayout(this@MainActivity).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(status, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(machine, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            })
-            addView(notice)
-            addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        })
+        hush = Button(this).apply { text = "Silence"; isAllCaps = false }
+        machine = Button(this).apply { text = "Settings"; isAllCaps = false; setOnClickListener { settings() } }
+        screens = Button(this).apply { isAllCaps = false; setOnClickListener { toggleScreens() } }
 
         talk.setOnTouchListener { v, e ->
             when (e.actionMasked) {
@@ -114,9 +119,98 @@ class MainActivity : Activity() {
         if (needed.isNotEmpty()) requestPermissions(needed.toTypedArray(), 1)
         // With the microphone already allowed the service can say so when it starts; otherwise it starts once the person answers.
         if (Manifest.permission.RECORD_AUDIO !in needed) VoiceService.start(this)
-        model = Hub.model(this)
         configure(intent)
-        scope.launch { model.ui.collect { show(it) } }
+        arrange()
+        scope.launch { Hub.models.filterNotNull().flatMapLatest { it.ui }.collect { show(it) } }
+        scope.launch {
+            combine(Hub.both, Hub.showing) { both, showing -> both to showing }.collect { (both, _) ->
+                // The second screen was only there for the first: it goes when both screens are no longer asked for.
+                if (companion && !both) finish() else arrange()
+            }
+        }
+    }
+
+    // One screen or two
+
+    private enum class Part { Everything, Threads, Conversation }
+
+    private val myDisplay: Int get() = display?.displayId ?: Display.DEFAULT_DISPLAY
+    private fun otherDisplay(): Display? = getSystemService(DisplayManager::class.java).displays.firstOrNull { it.displayId != myDisplay }
+
+    /**
+     * What this screen shows. With the app on both screens, the device's first screen (the upper one) shows the
+     * conversation and the other shows the threads and the buttons; otherwise one screen shows everything.
+     */
+    private fun part(): Part = when {
+        !Hub.both.value || Hub.showing.value.size < 2 -> Part.Everything
+        myDisplay == Display.DEFAULT_DISPLAY -> Part.Conversation
+        else -> Part.Threads
+    }
+
+    /** Lays the views out for this screen's part. The views themselves are made once and keep what they show. */
+    private fun arrange() {
+        val now = part()
+        if (now == arranged) return
+        arranged = now
+        for (v in listOf(status, notice, listScroll, title, conversationScroll, live, talk, hush, allow, deny, machine, screens)) (v.parent as? ViewGroup)?.removeView(v)
+        screens.text = if (Hub.both.value) "One screen" else "Both screens"
+        screens.visibility = if (otherDisplay() != null) View.VISIBLE else View.GONE
+        val big = now == Part.Conversation
+        title.textSize = if (big) 20f else 16f
+        conversation.textSize = if (big) 19f else 15f
+        live.textSize = if (big) 20f else 16f
+        fun row(vararg views: Pair<View, LinearLayout.LayoutParams>) = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            for ((v, p) in views) addView(v, p)
+        }
+        val header = row(status to LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f), screens to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT), machine to LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        val buttons = row(
+            talk to LinearLayout.LayoutParams(0, dp(64), 1f), hush to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)),
+            allow to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)), deny to LinearLayout.LayoutParams(WRAP_CONTENT, dp(64)),
+        ).apply { setPadding(dp(8), dp(4), dp(8), dp(8)) }
+        fun column(build: LinearLayout.() -> Unit) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; build() }
+        val fill = { LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f) }
+        setContentView(column {
+            fitsSystemWindows = true
+            when (now) {
+                Part.Everything -> {
+                    addView(header); addView(notice)
+                    addView(LinearLayout(this@MainActivity).apply {
+                        addView(listScroll, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+                        addView(column { addView(title); addView(conversationScroll, fill()); addView(live); addView(buttons) }, LinearLayout.LayoutParams(0, MATCH_PARENT, 2f))
+                    }, fill())
+                }
+                Part.Threads -> { addView(header); addView(notice); addView(listScroll, fill()); addView(live); addView(buttons) }
+                Part.Conversation -> { addView(title); addView(notice); addView(conversationScroll, fill()); addView(live) }
+            }
+        })
+        conversationScroll.post { conversationScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    /** "Both screens" opens the app's second screen on the other display; "One screen" closes it. */
+    private fun toggleScreens() {
+        if (Hub.both.value) { Hub.both.value = false; return }
+        val other = otherDisplay() ?: return
+        Hub.both.value = true
+        try {
+            startActivity(
+                Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK).putExtra("companion", true),
+                ActivityOptions.makeBasic().setLaunchDisplayId(other.displayId).toBundle(),
+            )
+        } catch (e: Exception) {
+            Hub.both.value = false
+            toast("The other screen could not be used: ${e.message ?: "refused"}")
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Hub.showing.value = Hub.showing.value + myDisplay
+    }
+
+    override fun onStop() {
+        Hub.showing.value = Hub.showing.value - myDisplay
+        super.onStop()
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
@@ -130,14 +224,96 @@ class MainActivity : Activity() {
 
     /** A machine named by the computer that started the app (see the top of this file). */
     private fun configure(i: Intent?) {
-        val host = i?.getStringExtra("host") ?: return
-        model.setMachine(SavedMachine(host, i.getIntExtra("port", 22), i.getStringExtra("user") ?: "", listOfNotNull(i.getStringExtra("hostkey"))))
-        i.getStringExtra("open")?.let { model.open(it) }
+        i?.getStringExtra("mode")?.let { if (it == Mode.CLIENT || it == Mode.STANDALONE) Hub.setMode(this, it) }
+        // A pairing link from the computer the server runs on: the app goes into the client mode and pairs.
+        i?.getStringExtra("pair")?.let { link ->
+            Hub.setMode(this, Mode.CLIENT)
+            scope.launch { toast(client?.pair(link) ?: "Paired with the server.") }
+        }
+        val host = i?.getStringExtra("host")
+        if (host != null) {
+            Hub.setMode(this, Mode.STANDALONE)
+            standalone?.setMachine(SavedMachine(host, i.getIntExtra("port", 22), i.getStringExtra("user") ?: "", listOfNotNull(i.getStringExtra("hostkey"))))
+        }
+        i?.getStringExtra("open")?.let { model.open(it) }
+    }
+
+    /** The settings: what is read aloud and in which voice, and the machine. Each choice takes effect at once. */
+    private fun settings() {
+        val ui = shown ?: return
+        fun check(label: String, on: Boolean, change: (Boolean) -> Unit) = CheckBox(this).apply {
+            text = label; isChecked = on; textSize = 16f; setPadding(dp(4), dp(10), dp(4), dp(10))
+            setOnCheckedChangeListener { _, now -> change(now) }
+        }
+        fun heading(label: String) = TextView(this).apply { text = label; textSize = 13f; setTypeface(typeface, Typeface.BOLD); setPadding(dp(4), dp(18), dp(4), dp(4)) }
+        val clientMode = ui.mode == Mode.CLIENT
+        fun choices(options: List<Pair<String, String>>, chosen: String) = RadioGroup(this).apply {
+            for ((i, option) in options.withIndex()) {
+                addView(RadioButton(this@MainActivity).apply { id = i + 1; text = option.second; textSize = 16f; tag = option.first })
+                if (option.first == chosen) check(i + 1)
+            }
+        }
+        val own = listOf(Voice.SUPERTONIC to "Supertonic, made on this device", Voice.GOOGLE to "Google's voice (quicker to start)")
+        val voices = choices(if (clientMode) listOf(Voice.SERVER to "The server's voice") + own else own, if (clientMode) ui.settings.clientVoice else ui.settings.voice)
+        voices.setOnCheckedChangeListener { group, id -> (group.findViewById<RadioButton>(id)?.tag as? String)?.let { model.setVoice(it) } }
+        val modes = choices(listOf(Mode.STANDALONE to "By itself: SSH to the machine, speech on this device", Mode.CLIENT to "Through a herdr-voice server, like its web page"), ui.mode)
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(4))
+            addView(heading("Reading aloud"))
+            addView(check("Mute: nothing is read, replies wait as unheard", ui.settings.muted) { model.setMuted(it) })
+            addView(check("Read announcements from other threads", ui.settings.announcements) { model.setAnnouncements(it) })
+            addView(check("Keep the reading on this device, whichever device I talk from", ui.pinnedHere) { model.setPinned(it) })
+            addView(heading("Voice"))
+            addView(voices)
+            addView(heading("How the app reaches your agents"))
+            addView(modes)
+            addView(heading(if (clientMode) "Server" else "Machine"))
+            addView(TextView(this@MainActivity).apply { text = ui.status; textSize = 14f; setPadding(dp(4), dp(4), dp(4), dp(4)) })
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Settings").setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton("Done", null).create()
+        form.addView(Button(this).apply {
+            isAllCaps = false
+            text = if (clientMode) "Pair with a server…" else "Change the machine…"
+            setOnClickListener { dialog.dismiss(); if (clientMode) askPairing() else askMachine() }
+        })
+        // The other mode has other choices: the menu is shown again for it.
+        modes.setOnCheckedChangeListener { group, id ->
+            (group.findViewById<RadioButton>(id)?.tag as? String)?.let { Hub.setMode(this, it) }
+            dialog.dismiss()
+            form.postDelayed({ if (!isFinishing) settings() }, 300)
+        }
+        dialog.show()
+    }
+
+    /** Pairing with a herdr-voice server: the link its machine hands out, which holds a code that works once, for two minutes. */
+    private fun askPairing() {
+        val link = EditText(this).apply {
+            hint = "https://<address>:<port>/#pair=<code>"; isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val words = TextView(this).apply {
+            text = "The computer the server runs on hands out a pairing link that works once, for two minutes (server/README.md, \"Pairing\"). " +
+                "Type or paste it here." + (client?.pairedServer()?.let { "\n\nPaired now with $it." } ?: "")
+            textSize = 13f; setPadding(0, 0, 0, dp(8))
+        }
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(words); addView(link) }
+        AlertDialog.Builder(this).setTitle("Pair with a server").setView(form)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Pair") { _, _ ->
+                val text = link.text.toString().trim()
+                val c = client
+                if (text.isEmpty() || c == null) return@setPositiveButton
+                toast("Pairing…")
+                scope.launch { toast(c.pair(text) ?: "Paired with the server.") }
+            }.show()
     }
 
     /** The form that names the machine. Nothing is trusted or saved until the person has seen the host key. */
     private fun askMachine() {
-        val now = model.savedMachine()
+        val machines = standalone ?: return
+        val now = machines.savedMachine()
         fun field(hint: String, value: String, number: Boolean = false) = EditText(this).apply {
             this.hint = hint; setText(value); isSingleLine = true
             inputType = if (number) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -164,7 +340,7 @@ class MainActivity : Activity() {
                 toast("Asking $h for its key…")
                 scope.launch {
                     try {
-                        val seen = model.lookAt(SshEndpoint(h, p, u))
+                        val seen = machines.lookAt(SshEndpoint(h, p, u))
                         confirmMachine(h, p, u, seen)
                     } catch (e: Exception) {
                         toast("Could not reach $h: ${e.message ?: "no answer"}")
@@ -174,19 +350,21 @@ class MainActivity : Activity() {
     }
 
     private fun confirmMachine(host: String, port: Int, user: String, seen: HostKeyInfo) {
-        val known = model.savedMachine()?.takeIf { it.host == host && it.port == port }?.hostKeys ?: emptyList()
+        val known = standalone?.savedMachine()?.takeIf { it.host == host && it.port == port }?.hostKeys ?: emptyList()
         val words = (if (seen.line in known) "This is the key the app already trusts for $host.\n\n" else "") +
             "$host shows this key:\n\n${seen.fingerprint}\n(${seen.algorithm})\n\n" +
             "Compare it with what the machine itself prints for\nssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\n\nTrust it only if they are the same."
         AlertDialog.Builder(this).setTitle("Is this your machine?").setMessage(words)
             .setNegativeButton("Do not trust", null)
-            .setPositiveButton("Trust and connect") { _, _ -> model.setMachine(SavedMachine(host, port, user, listOf(seen.line))) }
+            .setPositiveButton("Trust and connect") { _, _ -> standalone?.setMachine(SavedMachine(host, port, user, listOf(seen.line))) }
             .show()
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
     override fun onDestroy() {
+        // Either screen closed for good (not merely covered): the app is on one screen again.
+        if (isFinishing && Hub.both.value) Hub.both.value = false
         scope.cancel()
         super.onDestroy()
     }
@@ -220,21 +398,33 @@ class MainActivity : Activity() {
         }
 
         val row = ui.rows.firstOrNull { it.id == ui.open }
-        title.text = row?.let { "${it.name}  ·  ${it.state}" } ?: "Choose a thread"
+        title.text = (row?.let { "${it.name}  ·  ${it.state}" } ?: "Choose a thread") + if (ui.where.isNotEmpty()) "\n${ui.where}" else ""
         val request = row?.permission
         allow.visibility = if (request != null) View.VISIBLE else View.GONE
         deny.visibility = allow.visibility
         if (before?.lines != ui.lines || before.reading != ui.reading || before.open != ui.open) {
-            conversation.text = buildString {
+            // The session's name is in the title, so the agent's lines carry no name: only the person's own lines
+            // are marked, by "You" and a colour.
+            conversation.text = SpannableStringBuilder().apply {
                 for (l in ui.lines) {
-                    val who = when (l.who) { Who.Me -> "You"; Who.Announce -> "Announcement"; Who.Agent -> row?.name ?: "Agent" }
-                    val reading = ui.reading == (ui.open to l.seq)
-                    append(if (reading) "🔊 " else "").append(who).append(": ").append(l.words).append("\n\n")
+                    val start = length
+                    if (ui.reading == (ui.open to l.seq)) append("🔊 ")
+                    when (l.who) { Who.Me -> append("You: "); Who.Announce -> append("Announcement: "); Who.Agent -> {} }
+                    append(l.words)
+                    if (l.who == Who.Me) setSpan(ForegroundColorSpan(Color.rgb(150, 210, 255)), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    append("\n\n")
                 }
                 if (request != null) append("Asks to be allowed: ").append(request.what).append("\n")
             }
             conversationScroll.post { conversationScroll.fullScroll(View.FOCUS_DOWN) }
         }
+        val heard = when {
+            ui.live.isNotEmpty() -> ui.live
+            ui.phase == Phase.Recording -> "…"
+            else -> ""
+        }
+        live.text = heard
+        live.visibility = if (heard.isEmpty()) View.GONE else View.VISIBLE
         talk.text = when (ui.phase) {
             Phase.Idle -> if (row == null) "Choose a thread to talk to" else "Hold to talk"
             Phase.Recording -> "Listening… let go to send"
