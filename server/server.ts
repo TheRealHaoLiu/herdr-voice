@@ -135,7 +135,9 @@ type Item = { id: number; kind: "progress" | "announcement" | "me"; address: str
               relayed: string | null; text: string; file: boolean; play: boolean; spoken: string; audio?: string | null;
               deviceName?: string | null };
 type Client = { id: string; name: string; seen: number; open: string | null; announcements: boolean; wantAudio: boolean; muted: boolean;
-                outbox: Item[]; waiters: Set<() => void> };
+                outbox: Item[]; waiters: Set<() => void>;
+                /** The newest line of each thread handed to this device to be read aloud. */
+                handed: Map<string, number> };
 const clients = new Map<string, Client>();
 let itemSeq = 0;
 const isLive = (c: Client) => Date.now() - c.seen < LIVE_MS;
@@ -150,7 +152,7 @@ function clientOf(req: Request): Client {
   const fresh = !c || !isLive(c);
   if (!c) {
     const named = (req.headers.get("x-voice-name") ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 60);
-    c = { id, name: named || (id.startsWith("page-") ? "Web page" : id), seen: 0, open: null, announcements: true, wantAudio: true, muted: false, outbox: [], waiters: new Set() };
+    c = { id, name: named || (id.startsWith("page-") ? "Web page" : id), seen: 0, open: null, announcements: true, wantAudio: true, muted: false, outbox: [], waiters: new Set(), handed: new Map() };
     clients.set(id, c);
   }
   c.seen = Date.now();
@@ -197,11 +199,15 @@ async function setPin(pin: Pin | null) {
   for (const h of await allHosts()) await h.noteUpdate(n => setNotePin(n, pin));
 }
 
-/** Hands an item to a device; false when that line is already there (it is not handed over twice). */
+/** Hands an item to a device; false when that line is already there, or was already handed to be read (it is not handed over twice). */
 function push(c: Client, x: Omit<Item, "id">): boolean {
   if (clients.get(c.id) !== c) return false; // it has left (see `leave`)
   if (c.outbox.some(o => o.address === x.address && o.seq === x.seq && o.kind === x.kind)) return false;
+  // nor a line it was already handed to be read and has taken off its stream (opening a thread can hand a new line over
+  // before the watch does)
+  if (x.play && x.seq <= (c.handed.get(x.address) ?? 0)) return false;
   c.outbox.push({ id: ++itemSeq, ...x });
+  if (x.play) c.handed.set(x.address, Math.max(c.handed.get(x.address) ?? 0, x.seq));
   if (c.outbox.length > 300) c.outbox.shift();
   for (const wake of c.waiters) wake(); c.waiters.clear();
   return true;
@@ -304,7 +310,12 @@ async function openThread(c: Client, a: Addr): Promise<{ lines: RecordLine[]; re
   const missed = unheardLines(lines, marks?.heard ?? null);
   if (!missed.length || speakingDevice(notePin(note), marks, devicesOf(note), Date.now()) !== c.id) return { lines, reading, note };
   const name = await labelOf(a.full);
+  // A line already handed to this device to be read is not handed over again. Its heard mark is written just after it is
+  // handed over; a thread opened again in that moment (the apps do so right after a send) found it missed, and the device
+  // read it twice (seen on the phone).
+  const handed = c.handed.get(a.full) ?? 0;
   for (const l of missed) {
+    if (l.seq <= handed) continue;
     const x = await itemFor(h, a.tid, l, c, c.id, name);
     if (!x.play) continue;
     c.outbox = c.outbox.filter(o => !(o.address === a.full && o.seq === l.seq));

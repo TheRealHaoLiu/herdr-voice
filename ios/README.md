@@ -35,8 +35,8 @@ As the Android app (`../android`), the app works in one of two modes, chosen at 
   with Allow on the Mac, a spoken message reached a real agent, and its reply was read in the server's voice. Not
   tried on the phone: mute, the pin, the phone's own voice in this mode, a permission request, the background.
 
-  The server can hand the same line over twice (a thread opened again right after the line was handed over, before
-  its heard mark is written); the phone reads a thread's line once.
+  A server from before 4 December 2026 could hand the same line over twice (a thread opened again right after a send,
+  as the apps do); the phone reads a thread's line once either way.
 
 ## Layout
 

@@ -379,6 +379,42 @@ describe("which device speaks, heard marks, the pin", () => {
     expect(got.map(x => [x.text, x.play])).toEqual([["On it.", true]]);
     expect((await until(() => note(run, "local"), n => n?.threads?.t10?.heard === 2)).threads.t10).toMatchObject({ heard: 2, from: "page-test1" });
   });
+  test("a line already handed over to be read is not handed over again when the thread is opened again", async () => {
+    // The heard mark is written just after a line is handed over; a device that opened the thread in that moment (the apps
+    // do so right after a send) was handed the line again and read it twice. The note is put back as it was in that moment.
+    const n = await note(run, "local");
+    await stub(run, "setdoc", "local", JSON.stringify({ ...n, threads: { ...n.threads, t10: { ...n.threads.t10, heard: 1 } } }));
+    const hist = (await page("/api/history?t=t10")).j;
+    expect(hist.reading).toBe(0);
+    expect(hist.items.map((x: any) => x.text)).toEqual(["a quick one", "On it."]); // shown in the record instead
+    expect(await items(page, pageLast, 1, 1500)).toEqual([]);
+    // another device that was never handed it still reads what it missed
+    const other = api(run, "page-test2"), otherLast = { v: -1 };
+    await drain(other, otherLast);
+    await other("/api/pin", { body: { on: true } });
+    const h2 = (await other("/api/history?t=t10")).j;
+    expect(h2.reading).toBe(1);
+    expect((await items(other, otherLast)).map(x => [x.text, x.play])).toEqual([["On it.", true]]);
+    await other("/api/pin", { body: { on: false } });
+    await other("/api/leave", { body: {} });
+  });
+  test("a line handed over by opening the thread is not handed over again by the watch", async () => {
+    // A reply that reaches the record just before the thread is opened (the apps open it again right after a send) is
+    // handed over by the opening; the watch then found it new and handed it over a second time.
+    await page("/api/pin", { body: { on: true } });
+    try {
+      await page("/api/history?t=t8"); await drain(page, pageLast);
+      for (let i = 0; i < 3; i++) {
+        await agentSay(run, "box", "t3", `Step ${i} done.`);
+        await page("/api/history?t=box/t3");
+        const got = [...await drain(page, pageLast), ...await items(page, pageLast, 2, 1500)].filter(x => x.play);
+        expect(got.map(x => x.text)).toEqual([`Step ${i} done.`]);
+        await page("/api/history?t=t8"); await drain(page, pageLast);
+      }
+    } finally {
+      await page("/api/pin", { body: { on: false } });
+    }
+  }, 20000);
 });
 
 describe("where the open session's replies play, and which device a message came from", () => {
