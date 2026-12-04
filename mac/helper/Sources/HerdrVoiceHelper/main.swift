@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var ticks = 0
     /// The event log (`events.log` in the state folder); nil only before launch has finished.
     private var events: EventLog?
+    private var upkeep: HostUpkeep?
     /// The server's state folder: the speech worker's, and the one the server this helper runs is given.
     private var serverState = ServerStateFolder.resolve(argument: nil, setting: ServerStateFolder.savedSetting())
     private var server: ServerSupervisor?
@@ -108,6 +109,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                              microphone: microphone, transcriber: sharedModel.forPerson, voice: voice,
                              muted: defaults.bool(forKey: "muted"))
         client.log = { events.write($0) }
+        // the host files the bundle carries, and the voice hook of each agent talked to, looked after in the background
+        let upkeep = HostUpkeep(runnerFor: { m -> CommandRunner in if let m { return HerdrCoreRunner(machine: m, local: local) }; return local },
+                                files: HostFile.bundled(kit: ServerKit.inBundle(resources: Bundle.main.resourceURL)),
+                                localDataDir: env["HERDR_VOICE_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil })
+        upkeep.log = { events.write($0) }
+        upkeep.onChange = { [weak self] in Task { @MainActor in self?.refresh() } }
+        client.upkeep = upkeep
+        self.upkeep = upkeep
         self.deviceId = deviceId
         indicator = Indicator()
         let bundle = Bundle.main.bundleURL.pathComponents.suffix(2).joined(separator: "/")
@@ -119,7 +128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             speechModel: self.modelLine, serverSpeech: self.serverLine, notice: self.client.lastNotice,
                             herdrNotRunning: self.client.herdrNotRunning,
                             server: ServerMenuLine(on: ServerSwitchSetting.isOn(self.defaults),
-                                                   status: ServerWords.short(self.serverPhase, self.serverSettings)))
+                                                   status: ServerWords.short(self.serverPhase, self.serverSettings)),
+                            hook: self.upkeep?.findings.first?.menuLine)
         }
         menu.onAction = { [unowned self] action in
             switch action {
@@ -130,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .server: self.setServer(!ServerSwitchSetting.isOn(self.defaults), from: "menu")
             case .openPage: self.openPage()
             case .connectDevice: self.openConnect()
+            case .fixHook: self.fixHook()
             }
         }
         indicator.onMenu = { [unowned self] event, view in
@@ -265,6 +276,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { [weak self] in
             let shown = await list.refresh()
             await MainActor.run { self?.settingsWindow?.view.showDevices(shown) }
+        }
+    }
+
+    /// Fix the Voice Hook… was picked: show what would change in the program's settings, and change it only on Apply.
+    private func fixHook() {
+        guard let upkeep, let f = upkeep.findings.first else { return }
+        events?.write("menu: fix the voice hook of \(f.address)")
+        Task { [weak self] in
+            let diff: String
+            do { diff = try await upkeep.diff(f) } catch {
+                await MainActor.run { self?.client.notify("Could not read the hook's settings. \(error)") }
+                return
+            }
+            await MainActor.run { self?.confirmHook(f, diff: diff) }
+        }
+    }
+
+    private func confirmHook(_ f: HookFinding, diff: String) {
+        guard let upkeep else { return }
+        let alert = NSAlert()
+        alert.messageText = f.menuLine
+        alert.informativeText = HookWords.detail(f)
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 560, height: 260))
+        text.isEditable = false
+        text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        text.string = diff.isEmpty ? "(no change)" : diff
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 260))
+        scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.documentView = text
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: HookWords.apply)    // the default button: Return applies
+        alert.addButton(withTitle: HookWords.notNow)
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { upkeep.dismiss(f); return }
+        Task { [weak self] in
+            let words: String
+            do { _ = try await upkeep.fix(f); words = HookWords.done(f) } catch { words = "The voice hook was not changed. \(error)" }
+            await MainActor.run { self?.client.notify(words) }
         }
     }
 

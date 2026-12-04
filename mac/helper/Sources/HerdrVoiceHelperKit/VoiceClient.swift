@@ -80,6 +80,8 @@ public final class VoiceClient {
     public var herdrNotRunning: Bool { herdr.notRunning }
     /// Called after anything the menu or the indicator shows has changed.
     public var onChange: (() -> Void)?
+    /// Looks after the host files and the voice hook of each agent the person talks to (nil: nobody does).
+    public var upkeep: HostUpkeep?
     /// One line per event, for the app's `EventLog`. Never the person's words, live words or an agent line's text: only
     /// counts, addresses, names, and the helper's own notices.
     public var log: (String) -> Void = { _ in }
@@ -517,6 +519,9 @@ public final class VoiceClient {
 
     private func metaKey(_ thread: String, _ seq: Int) -> String { "\(thread)|\(seq)" }
 
+    /// A notice from elsewhere in the app (the voice hook's Fix window): said and shown as the helper's own notices are.
+    public func notify(_ text: String) { tell(text) }
+
     /// Something the helper itself says (a refusal, a problem): read before the next agent line, never while muted.
     /// `logged`: what the log says instead of the text, when the text carries words from elsewhere (an error a host printed).
     private func tell(_ text: String, logged: String? = nil) {
@@ -642,6 +647,7 @@ public final class VoiceClient {
             let found = await focus.focusedAgent()
             self?.logFocus(found, since: asked)
             self?.see(found)   // the freshest look at the focus: the panel and a quick press go by it
+            if let a = found.agent { self?.upkeep?.talkedTo(a.address) }   // in the background, when due
             return found
         }
         onChange?()

@@ -148,7 +148,8 @@ non-activating panel (`NSMenu.popUpContextMenu`), so the app in front keeps the 
 allows. Top to bottom: Mute (silences the whole client; lines wait as unheard; the worker goes on,
 since mute is about this Mac's own reading, not the service to other devices), Pin This Mac (this
 device speaks for every thread), the status lines (the talk key, the speech model, speech for the
-server, the last notice; "Herdr is not running" first while that stands), then a group of its own for the
+server, the last notice; "Herdr is not running" first while that stands, then a voice hook that needs the person
+with Fix the Voice Hook…, see "Reaching hosts"), then a group of its own for the
 server (Server, ticked while it is on; its status in a short line; Open the Web Page; Connect a Device…), Settings…,
 Quit Herdr Voice. Its items are `PanelMenu.items` in the Kit.
 
@@ -713,8 +714,21 @@ the shared code.
 - The note (heard marks, pin, devices): herdr-core's `doc.get` / `doc.set` over `hc connect`, with
   `on` for another machine.
 
-The host commands must be installed on each host first (`host/install ~/.local/share/herdr-voice`,
-or the phone app does it when it connects). The helper does not install them.
+**The host files and the voice hook** (`HostUpkeep` in the Kit). When the person starts talking to an agent, the
+helper looks after that agent's machine and program in the background; nothing waits on it, what was said included.
+- The host commands the bundle carries (`server-kit/host`: `say`, `hear`, `hooks`, `instruction`, and
+  `server-kit/programs`) go into that machine's herdr-voice folder, as the server and the phone app put them there:
+  each file is read, only what differs is written (beside itself, then moved into place, with `host/install`'s modes),
+  `config` is never touched. Once per machine in ten minutes at most.
+- `hooks --terminal <id> --check` says whether the program in that terminal has the hook that runs `say --forgot` in the
+  settings file it reads (`../../host/README.md`, "hooks"). Once per terminal in ten minutes at most.
+- A hook that is missing or out of date is a line in the menu, "Voice hook missing: ~/.claude-work/settings.json
+  (Claude Code)", with the machine when it is not this Mac, and Fix the Voice Hook… under it. That opens a window with
+  what would change (`hooks --diff`) and Apply (Return) or Not Now. Apply runs `hooks --fix`, which copies the file
+  beside itself first; the helper says the outcome as a notice. Not Now puts that one off for as long as the helper
+  runs and the file stays as it is. Nothing is written to a program's settings without Apply.
+
+The event log has a line for each look (`upkeep: …`).
 
 ## Build and test
 

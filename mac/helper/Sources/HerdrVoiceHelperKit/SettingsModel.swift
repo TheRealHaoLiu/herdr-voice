@@ -10,6 +10,8 @@ public enum PanelMenuAction: Equatable, Sendable {
     case server
     case openPage
     case connectDevice
+    /// The first voice hook that needs the person (`HostUpkeep.findings`): show the change, then apply it.
+    case fixHook
 }
 
 public enum PanelMenuItem: Equatable, Sendable {
@@ -33,13 +35,17 @@ public enum PanelMenu {
     public static let herdrNotRunning = "Herdr is not running"
     public static let openPageTitle = "Open the Web Page"
     public static let connectTitle = "Connect a Device…"
+    public static let fixHookTitle = "Fix the Voice Hook…"
 
-    /// Mute first, then pin, the status lines ("Herdr is not running" first while it stands), the server's own group when
+    /// Mute first, then pin, the status lines ("Herdr is not running" first while it stands, then a voice hook that needs
+    /// the person, with its Fix item), the server's own group when
     /// there is one (its switch, its status, the web page, connecting a device), Settings… and Quit.
     public static func items(muted: Bool, pinned: Bool, key: TalkKeyChoice, speechModel: String, serverSpeech: String,
-                             notice: String?, herdrNotRunning: Bool = false, server: ServerMenuLine? = nil) -> [PanelMenuItem] {
+                             notice: String?, herdrNotRunning: Bool = false, server: ServerMenuLine? = nil,
+                             hook: String? = nil) -> [PanelMenuItem] {
         var out: [PanelMenuItem] = [.toggle("Mute", on: muted, .mute), .toggle(pinTitle, on: pinned, .pin), .separator]
         if herdrNotRunning { out.append(.info(Self.herdrNotRunning)) }
+        if let hook { out += [.info(hook), .action(fixHookTitle, .fixHook)] }
         out += [.info("Hold \(key.shortTitle) to talk"), .info(speechModel), .info(serverSpeech)]
         if let notice { out.append(.info(notice)) }
         out.append(.separator)

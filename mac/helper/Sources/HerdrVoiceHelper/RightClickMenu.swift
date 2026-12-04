@@ -9,7 +9,7 @@ final class RightClickMenu: NSObject {
     var items: () -> [PanelMenuItem] = { [] }
     var onAction: (PanelMenuAction) -> Void = { _ in }
 
-    private static let actions: [PanelMenuAction] = [.mute, .pin, .settings, .quit, .server, .openPage, .connectDevice]
+    private static let actions: [PanelMenuAction] = [.mute, .pin, .settings, .quit, .server, .openPage, .connectDevice, .fixHook]
 
     /// Opens the menu at the click. A context menu of a non-activating panel: the helper does not become the active app.
     func open(with event: NSEvent, for view: NSView) {
