@@ -286,8 +286,9 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Herdr Voice";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the pairing code a herdr-voice server shows on your computer.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Herdr Voice connects to your own computers over your home network to reach the agents running there.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Hold the button and speak: your words are turned into text on this phone and sent to the agent you picked.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Hold the button and speak: your words are turned into text, on this phone or by your own herdr-voice server, and sent to the agent you picked.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Pick a photo or screenshot to send to the agent you are talking to.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -315,8 +316,9 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Herdr Voice";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the pairing code a herdr-voice server shows on your computer.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Herdr Voice connects to your own computers over your home network to reach the agents running there.";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Hold the button and speak: your words are turned into text on this phone and sent to the agent you picked.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Hold the button and speak: your words are turned into text, on this phone or by your own herdr-voice server, and sent to the agent you picked.";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Pick a photo or screenshot to send to the agent you are talking to.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

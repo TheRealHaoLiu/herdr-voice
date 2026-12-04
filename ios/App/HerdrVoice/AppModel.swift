@@ -356,7 +356,8 @@ final class AppModel: ObservableObject {
 
     let deviceId = Store.deviceId
 
-    private let recorder = Recorder()
+    /// Shared with the client mode (`ClientModel`): one microphone, whichever mode is in use.
+    let recorder = Recorder()
     private let speaker = Speaker()
     private let headset = HeadsetButton()
     private let cueVoice = CueVoice()
@@ -549,6 +550,28 @@ final class AppModel: ObservableObject {
         }
         refreshPasteboard()
         Task { await loadHearing() }
+        if mode == .standalone { for m in machines { startMachine(m) } } else { ClientModel.shared.start() }
+    }
+
+    /// Which mode the app is in (`ModeSwitch` changes it).
+    @Published var mode = ClientStore.mode
+
+    /// The client mode takes over: every machine's connection is closed and the voice stops. What was shown stays.
+    func suspendMachines() {
+        hush()
+        for (id, rt) in runtimes {
+            rt.task?.cancel()
+            if let l = rt.link { Task { await l.close() } }
+            status[id] = nil
+        }
+        runtimes = [:]
+        openThread = nil
+        hvLog("machines: let go for the client mode")
+    }
+
+    /// Back from the client mode: every machine is connected again.
+    func resumeMachines() {
+        guard started else { return }
         for m in machines { startMachine(m) }
     }
 

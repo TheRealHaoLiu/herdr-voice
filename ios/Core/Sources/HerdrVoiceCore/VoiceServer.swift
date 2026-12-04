@@ -154,6 +154,11 @@ public struct ServerStreamItem: Decodable, Equatable, Sendable {
         at = c.v(.at, 0); who = c.v(.who, "agent"); from = c.v(.from, ""); relayed = c.o(.relayed); text = c.v(.text, "")
         file = c.v(.file, false); play = c.v(.play, false); say = c.v(.say, ""); audio = c.o(.audio); deviceName = c.o(.deviceName)
     }
+    public init(id: Int64, kind: String, address: String, seq: Int64, at: Int64 = 0, who: String = "agent", from: String = "",
+                relayed: String? = nil, text: String, file: Bool = false, play: Bool, say: String, audio: String? = nil, deviceName: String? = nil) {
+        self.id = id; self.kind = kind; self.address = address; self.seq = seq; self.at = at; self.who = who; self.from = from
+        self.relayed = relayed; self.text = text; self.file = file; self.play = play; self.say = say; self.audio = audio; self.deviceName = deviceName
+    }
 }
 
 public struct ServerStream: Decodable, Equatable, Sendable {
@@ -352,7 +357,8 @@ final class ServerCaller: @unchecked Sendable {
         defer { lock.withLock { tasks[id] = nil } }
         let data: Data, response: URLResponse
         do {
-            (data, response) = try await task.value
+            // A caller that is cancelled ends its call at once.
+            (data, response) = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         } catch {
             if trust.refused { throw VoiceServerError.certificate }
             if let e = error as? URLError, Self.certificateErrors.contains(e.code) { throw VoiceServerError.certificate }
@@ -545,6 +551,13 @@ public final class VoiceServerAPI: @unchecked Sendable {
         return told
     }
 
+    /// Ends every call still waiting and makes no more, without telling the server (another object with the same
+    /// device takes over).
+    public func close() {
+        lock.withLock { left = true }
+        caller.stop()
+    }
+
     private func parse<T: Decodable>(_ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data) }
         catch { throw VoiceServerError.said("The server's answer could not be read.") }
@@ -662,3 +675,23 @@ public enum ServerWav {
         return nil
     }
 }
+
+#if canImport(Security)
+/// What pairing left on this device, in the Keychain (this device only, readable after the first unlock, never
+/// synchronised): the server's address, this device's own key and the server's certificate authority.
+public struct PairedServerStore: Sendable {
+    let blob: KeychainBlob
+    public init(service: String = "herdr-voice.server", account: String = "paired") {
+        blob = KeychainBlob(service: service, account: account)
+    }
+    public func load() -> PairedServer? {
+        guard let d = (try? blob.read()) ?? nil else { return nil }
+        return try? JSONDecoder().decode(PairedServer.self, from: d)
+    }
+    public func save(_ p: PairedServer) throws {
+        try blob.delete()
+        try blob.write(JSONEncoder().encode(p))
+    }
+    public func forget() { try? blob.delete() }
+}
+#endif

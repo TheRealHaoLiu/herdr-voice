@@ -43,6 +43,10 @@ struct RootView: View {
     @EnvironmentObject var nav: Nav
 
     var body: some View {
+        if model.mode == .client { ClientRootView() } else { standalone }
+    }
+
+    private var standalone: some View {
         NavigationStack(path: $nav.path) {
             Group {
                 if model.machines.isEmpty { WelcomeView() } else { ThreadListView() }

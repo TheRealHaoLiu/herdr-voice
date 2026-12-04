@@ -18,6 +18,7 @@ struct SettingsView: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 Form {
+                    ModeSection()
                     machines
                     tour
                     voice

@@ -143,6 +143,25 @@ enum DebugScript {
                 await wait("thread \(p[1])") { model.rows.contains { $0.name.contains(p[1]) } }
                 if let r = model.rows.first(where: { $0.name.contains(p[1]) }) { nav.sheet = nil; nav.path = [r.id] }
             case "back": nav.path = []
+            // the client mode (ClientModel)
+            case "mode": ModeSwitch.set(AppMode(rawValue: p[1]) ?? .standalone)
+            case "pair": ClientModel.shared.pair(p[1])
+            case "untilpaired": await wait("paired and online", seconds: 60) { ClientModel.shared.server != nil && ClientModel.shared.online }
+            case "copen":
+                let c = ClientModel.shared
+                await wait("session \(p[1])") { c.sessions.contains { $0.displayName.contains(p[1]) } }
+                if let s = c.sessions.first(where: { $0.displayName.contains(p[1]) }) {
+                    c.path = [s.address]
+                    await wait("the thread open") { c.openThread == s.address && !c.lines.isEmpty }
+                }
+            case "cback": ClientModel.shared.path = []
+            case "ctype": ClientModel.shared.sendTyped(p[1])
+            case "untilline": await wait("a line with \(p[1])", seconds: 30) { ClientModel.shared.lines.contains { $0.text.contains(p[1]) } }
+            case "untilask": await wait("a permission request", seconds: 30) { ClientModel.shared.ask != nil }
+            case "callow": ClientModel.shared.answer(allow: true)
+            case "chold": ClientModel.shared.talkDown()
+            case "crelease": ClientModel.shared.talkUp()
+            case "csettings": ClientModel.shared.showSettings = true
             case "type": model.sendTyped(p[1])
             case "voice": await model.debugVoiceSend(p[1])
             case "hold": model.talkTouchBegan()                       // a finger goes down on the talk button

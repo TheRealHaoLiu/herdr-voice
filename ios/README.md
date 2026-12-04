@@ -6,6 +6,35 @@ an agent says, listens for your reply, and sends it back, through the host comma
 This copy was moved here unchanged from a standalone project. It will be slimmed down and rewired
 against [`../CONTRACT.md`](../CONTRACT.md), so expect parts of it to go.
 
+## Two modes
+
+As the Android app (`../android`), the app works in one of two modes, chosen at the top of Settings:
+
+- **By itself** (the app as it was): SSH to each machine, speech turned into text on the phone.
+- **Through a server**: the phone is a client of a herdr-voice server (`../server`), as that server's web page is
+  (`App/HerdrVoice/ClientModel.swift` and `ClientViews.swift`, following the Android app's `ClientModel.kt`). It pairs
+  by the link the Mac shows as a code (Connect a Device… in the Mac helper): scanned with the camera in the app, or
+  pasted. The phone then says "Waiting for approval on the Mac…" until the person allows it there. The key the server
+  gives this phone and the server's certificate authority are kept in the Keychain (this device only). From then on
+  the server lists the agents, says which lines this phone reads aloud, transcribes what is said and judges it; the
+  phone records, shows and plays. A line is read in the server's voice when its speech worker runs and that voice is
+  chosen, else in the phone's own. The words shown while talking are made on the phone when its hearing model is
+  loaded, for showing only. Permission requests show Allow and Deny, a working agent shows Stop, a message can be
+  typed, and a thread's line is tapped to hear it again. Mute, announcements and the pin are the mode's own
+  settings. Leaving the mode tells the server (`POST /api/leave`), and every machine's SSH connection is closed
+  while the client mode is in use (and opened again on return).
+
+  Not there yet in this mode: notifications, the Live Activity and the headset button; starting a session; pictures;
+  more than one server. In the background the connection lasts only while the app holds its audio session (as in the
+  other mode).
+
+  Tried in the simulator against the test server (`android/tools/testbed-server.sh`) on 4 December 2026: pairing with
+  approval, the agent list, a thread, a typed message, a permission request allowed, a spoken message heard by a
+  stand-in speech worker, the reply read aloud, and the switch back. Not yet tried on a phone.
+
+  The server can hand the same line over twice (a thread opened again right after the line was handed over, before
+  its heard mark is written); the phone reads a thread's line once.
+
 ## Layout
 
 - `App/` the Xcode project (`App/HerdrVoice.xcodeproj`) and the app and widget sources
