@@ -20,7 +20,7 @@ const call = (fn: string, ...args: any[]) => ask({ op: "call", fn, args });
 beforeAll(async () => {
   const r = await makeRun("handheld");
   await setTerminal(r, "local/t7", { name: "build", cwd: "/w/build", turn: 1, ...JSON.parse(status("idle")) });
-  run = await startServer(r, { HERDR_VOICE_MODE: "network", HERDR_VOICE_BIND: "127.0.0.1" });
+  run = await startServer(r, { HERDR_VOICE_MODE: "network", HERDR_VOICE_BIND: "127.0.0.1", HERDR_VOICE_PAIR_APPROVAL: "always" });
   const exe = (await new Response(Bun.spawn(["python3", "-c", "import sys; print(sys.executable)"], { stdout: "pipe" }).stdout).text()).trim();
   const cfg = `${run.dir}/handheld-config`; mkdirSync(cfg, { recursive: true });
   py = Bun.spawn([exe, `${REPO}/clients/handheld/tests/against_server.py`], {
@@ -41,7 +41,13 @@ describe("pairing", () => {
     expect(j.cert_url).toBe(`http://127.0.0.1:${run.port + 1}/ca.crt`);
     const ca = await (await fetch(j.cert_url)).text();
     expect(ca).toBe(run.ca);
-    expect(await ask({ op: "pair", url: j.url, client: "handheld-2" })).toEqual({ server: `https://127.0.0.1:${run.port}` });
+    // the server is told to ask even for this machine: the handheld waits until the Mac answers Allow
+    const paired = ask({ op: "pair", url: j.url, client: "handheld-2" });
+    let req: any;
+    for (let i = 0; i < 100 && !req; i++) { req = (await api(run)("/api/pair-requests")).j.requests?.[0]; if (!req) await Bun.sleep(50); }
+    expect(req.name).toBe("Handheld");
+    expect((await api(run)("/api/pair-requests/answer", { method: "POST", body: { request: req.id, allow: true } })).status).toBe(200);
+    expect(await paired).toEqual({ server: `https://127.0.0.1:${run.port}` });
     // the code worked once
     const again = await fetch(`${run.base}/api/pair`, { method: "POST", body: JSON.stringify({ code: j.url.split("#pair=")[1] }), headers: { "content-type": "application/json" }, tls: TLS } as any);
     expect(again.status).toBe(403);

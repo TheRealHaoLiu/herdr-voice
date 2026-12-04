@@ -492,6 +492,8 @@ enum IndicatorPictures {
             let view = SettingsView()
             view.appearance = appearance
             view.show(settingsExample())
+            view.showDevices(.list([PairedDevice(id: "a", name: "Android phone", created: 0, lastSeen: Date().timeIntervalSince1970 * 1000 - 300_000),
+                                    PairedDevice(id: "b", name: "Handheld", created: 0, lastSeen: nil)]))
             guard write(view, appearance, to: dir, file: "settings-\(look).png") else { return 1 }
             let missing = SettingsView()
             missing.appearance = appearance

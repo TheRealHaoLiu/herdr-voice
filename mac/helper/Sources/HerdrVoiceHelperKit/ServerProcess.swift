@@ -387,13 +387,58 @@ public enum ServerPhaseBlock: Error, Equatable, Sendable {
     }
 }
 
-/// A one-time pairing code from the running server (`POST /api/pair-code`, from this Mac, with the key, trusting the state
-/// folder's certificate authority, the way the speech link calls the server).
+/// The calls to the running server that this Mac makes about pairing: `POST /api/pair-code` for a one-time code, and (for
+/// the approval a device needs) `GET /api/pair-requests` and `POST /api/pair-requests/answer`, and the list of paired devices
+/// with the removal of one. All of them come from this Mac,
+/// with the key, trusting the state folder's certificate authority, the way the speech link calls the server.
 public enum ServerPairing {
     public static func link(state: ServerStateFolder, port: Int) async throws -> PairingLink {
+        let (code, data) = try await call(state: state, port: port, path: "/api/pair-code", method: "POST", body: nil)
+        guard code == 200 else { throw failure(code, data) }
+        guard let link = PairingLink.parse(data) else { throw SpeechServerError.unreadable }
+        return link
+    }
+
+    /// The devices that scanned a code and wait for an answer (only the pending ones).
+    public static func requests(state: ServerStateFolder, port: Int) async throws -> [PairRequest] {
+        let (code, data) = try await call(state: state, port: port, path: "/api/pair-requests", method: "GET", body: nil)
+        guard code == 200 else { throw failure(code, data) }
+        guard let list = PairRequest.parseList(data) else { throw SpeechServerError.unreadable }
+        return list
+    }
+
+    /// Allow or deny one request. A request that is gone (it ran out, or was answered) is an error with the server's words.
+    public static func answer(state: ServerStateFolder, port: Int, request: String, allow: Bool) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["request": request, "allow": allow] as [String: Any])
+        let (code, data) = try await call(state: state, port: port, path: "/api/pair-requests/answer", method: "POST", body: body)
+        guard code == 200 else { throw failure(code, data) }
+    }
+
+    /// The paired devices (`GET /api/devices`): name and when each was last seen, never a key.
+    public static func devices(state: ServerStateFolder, port: Int) async throws -> [PairedDevice] {
+        let (code, data) = try await call(state: state, port: port, path: "/api/devices", method: "GET", body: nil)
+        guard code == 200 else { throw failure(code, data) }
+        guard let list = PairedDevice.parseList(data) else { throw SpeechServerError.unreadable }
+        return list
+    }
+
+    /// Cuts one device off (`POST /api/devices/remove`); it takes effect at that device's next request. A device that is gone is an error with the server's words.
+    public static func remove(state: ServerStateFolder, port: Int, device: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: ["id": device] as [String: Any])
+        let (code, data) = try await call(state: state, port: port, path: "/api/devices/remove", method: "POST", body: body)
+        guard code == 200 else { throw failure(code, data) }
+    }
+
+    private static func failure(_ code: Int, _ data: Data) -> Error {
+        if code == 401 { return SpeechServerError.keyRefused }
+        let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+        return CommandError(said ?? "The server answered \(code).")
+    }
+
+    private static func call(state: ServerStateFolder, port: Int, path: String, method: String, body: Data?) async throws -> (Int, Data) {
         let key = try state.key()
         _ = try state.authority()
-        guard let url = URL(string: "https://127.0.0.1:\(port)/api/pair-code") else { throw SpeechServerError.unreadable }
+        guard let url = URL(string: "https://127.0.0.1:\(port)\(path)") else { throw SpeechServerError.unreadable }
         let pin = PinnedAuthority(state: state)
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
@@ -401,19 +446,14 @@ public enum ServerPairing {
         let session = URLSession(configuration: config, delegate: pin, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.httpMethod = "POST"
+        req.httpMethod = method
         req.setValue(key, forHTTPHeaderField: "x-voice-key")
-        let data: Data, response: URLResponse
-        do { (data, response) = try await session.data(for: req) } catch {
+        if let body { req.httpBody = body; req.setValue("application/json", forHTTPHeaderField: "content-type") }
+        do {
+            let (data, response) = try await session.data(for: req)
+            return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
+        } catch {
             throw HTTPSpeechServer.reason(error, pinRefused: pin.refusedLately())
         }
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 401 { throw SpeechServerError.keyRefused }
-        guard code == 200 else {
-            let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
-            throw CommandError(said ?? "The server answered \(code).")
-        }
-        guard let link = PairingLink.parse(data) else { throw SpeechServerError.unreadable }
-        return link
     }
 }

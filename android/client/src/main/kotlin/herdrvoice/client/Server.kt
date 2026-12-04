@@ -32,8 +32,10 @@ sealed class ServerError(message: String) : Exception(message) {
     /** No whole answer: no connection, a timeout, or the line dropped mid-reply. */
     class Unreachable : ServerError("Can't reach the voice server.")
     class Certificate : ServerError("The server's certificate was not accepted. Pair again.")
-    /** The key is not the server's (any more). */
-    class BadKey : ServerError("The server did not accept this device's key. Pair again.")
+    /** The key is not the server's (any more): this device was never paired or was removed on the Mac. Says so in the server's words. */
+    class BadKey(said: String? = null) : ServerError(said ?: NOT_PAIRED) {
+        companion object { const val NOT_PAIRED = "This device is not paired with this Mac (or was removed). Pair it again." }
+    }
     /** The server answered with a refusal, in words for the screen. */
     class Said(said: String) : ServerError(said)
 }
@@ -138,7 +140,7 @@ internal fun https(
         val said = try { c.errorStream?.use { String(it.readBytes(), Charsets.UTF_8) } ?: "" } catch (e: IOException) { "" }
         val error = try { json.parseToJsonElement(said).jsonObject["error"]?.jsonPrimitive?.content } catch (e: Exception) { null }
         throw when {
-            code == 401 -> ServerError.BadKey()
+            code == 401 -> ServerError.BadKey(error)
             code == 403 && error == null -> ServerError.Said("The server refused this device's address.")
             else -> ServerError.Said(error ?: "The server said $code.")
         }
@@ -168,23 +170,48 @@ object Pairing {
      * Trades the one-time code in a pairing link for the access key. The server's certificate authority is
      * fetched from its plain door on the next port and trusted for this server from then on, as a phone's
      * browser does when the person installs it.
+     *
+     * The code only asks: the server answers 202 with a request, the person answers Allow or Deny on the
+     * computer the server runs on, and only Allow brings the key. `onWaiting` is called once, when the
+     * waiting starts, so the screen can say so. A refusal and an expiry come as `ServerError.Said` with the
+     * server's words ("The pairing was refused on the Mac.", "That pairing request has expired. Scan a new code.").
+     * `waitSeconds` is how long this gives up on a server that never answers (the server's own limit is two minutes).
      */
-    fun pair(link: String): Paired {
+    fun pair(link: String, deviceName: String = "Android phone", waitSeconds: Int = 150, onWaiting: () -> Unit = {}): Paired {
         val m = LINK.matchEntire(link.trim()) ?: throw ServerError.Said("That is not a herdr-voice pairing link.")
         val (host, portText, code) = m.destructured
         val port = portText.toInt()
         if (port !in 1..65534) throw ServerError.Said("That is not a herdr-voice pairing link.")
         val pem = fetchAuthority(host, port + 1)
         val server = "https://$host:$port"
-        val body = buildJsonObject { put("code", code) }.toString().toByteArray()
+        val body = buildJsonObject { put("code", code); put("name", deviceName) }.toString().toByteArray()
         val said = try {
             https(Tls.sockets(pem), "POST", "$server/api/pair", mapOf("content-type" to "application/json"), body, 15_000)
         } catch (e: ServerError.Said) {
             throw ServerError.Said(if ("address" in (e.message ?: "")) e.message!! else "That code has expired or was used. Show a new one.")
         }
-        val key = try { json.parseToJsonElement(said).jsonObject["key"]?.jsonPrimitive?.content } catch (e: Exception) { null }
+        val answer = try { json.parseToJsonElement(said).jsonObject } catch (e: Exception) { null }
+        var key = answer?.get("key")?.jsonPrimitive?.content
+        val request = answer?.get("request")?.jsonPrimitive?.content
+        if (key.isNullOrEmpty() && !request.isNullOrEmpty()) {
+            onWaiting()
+            key = awaitApproval(Tls.sockets(pem), server, request, waitSeconds)
+        }
         if (key.isNullOrEmpty()) throw ServerError.Said("The server did not hand over a key.")
         return Paired(server, key, pem)
+    }
+
+    /** Long polls `/api/pair/wait` until the key comes; a refusal or an expiry arrives as `ServerError.Said`. */
+    private fun awaitApproval(sockets: SSLSocketFactory, server: String, request: String, waitSeconds: Int): String {
+        val body = buildJsonObject { put("request", request) }.toString().toByteArray()
+        val end = System.currentTimeMillis() + waitSeconds * 1000L
+        while (System.currentTimeMillis() < end) {
+            val said = https(sockets, "POST", "$server/api/pair/wait", mapOf("content-type" to "application/json"), body, 40_000)
+            val answer = try { json.parseToJsonElement(said).jsonObject } catch (e: Exception) { throw ServerError.Said("The server did not hand over a key.") }
+            val key = answer["key"]?.jsonPrimitive?.content
+            if (!key.isNullOrEmpty()) return key
+        }
+        throw ServerError.Said("Nobody answered on the Mac. Scan a new code.")
     }
 
     /**

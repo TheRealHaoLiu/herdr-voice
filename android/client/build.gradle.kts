@@ -25,7 +25,7 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     systemProperty("herdrvoice.testbed", rootDir.parentFile.resolve("ios/tools/testbed").path)
-    systemProperty("herdrvoice.bedserver", rootDir.resolve("tools/bed-server.sh").path)
+    systemProperty("herdrvoice.bedserver", rootDir.resolve("tools/testbed-server.sh").path)
     // The bed and its server are other programs' state: never taken from a cache of an earlier run.
     outputs.upToDateWhen { false }
 }

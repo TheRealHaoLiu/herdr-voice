@@ -1,5 +1,5 @@
 """The herdr-voice server (server/ in this repository), called the way its web page calls it."""
-import http.client, json, ssl, urllib.error, urllib.parse, urllib.request
+import http.client, json, ssl, time, urllib.error, urllib.parse, urllib.request
 
 from . import store
 
@@ -84,12 +84,14 @@ class Api:
         return self._call("GET", f"/api/announcements?after={after}&wait={wait}", timeout=wait + 40)
 
 
-def pair(url: str):
-    """Trade the one-time code in a pairing link for the access key.
+def pair(url: str, progress=None, name="Handheld"):
+    """Trade the one-time code in a pairing link for the access key, once the person allows it on the server's machine.
 
     The link is https://<address>:<port>/#pair=<code>. The server's certificate authority is fetched
-    from its plain-HTTP side door on the next port and trusted from then on, as a phone does.
-    Returns (server, key). Raises ApiError with words for the screen.
+    from its plain-HTTP side door on the next port and trusted from then on, as a phone does. The code
+    only asks: the server answers 202 with a request id and the person answers Allow or Deny on the Mac;
+    this call then waits (long polls, two minutes at most). `progress(text)` is called with words for the
+    screen when the wait starts. Returns (server, key). Raises ApiError with words for the screen.
     """
     try:
         u = urllib.parse.urlsplit(url.strip())
@@ -111,10 +113,16 @@ def pair(url: str):
         raise ApiError("Could not fetch the server's certificate.")
     try:
         ctx = tls(cadata=pem.decode())
-        req = urllib.request.Request(server + "/api/pair", data=json.dumps({"code": code}).encode(), method="POST",
+        req = urllib.request.Request(server + "/api/pair", data=json.dumps({"code": code, "name": name}).encode(), method="POST",
                                      headers={"content-type": "application/json"})
         with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
-            key = json.loads(r.read()).get("key")
+            answer = json.loads(r.read())
+        key = answer.get("key")
+        request = answer.get("request")
+        if not key and request:
+            if progress:
+                progress("Waiting for approval on the Mac…")
+            key = _wait_for_approval(server, request, ctx)
     except urllib.error.HTTPError as e:
         raise ApiError("The server refused this device's address." if e.code == 403 and not e.headers.get("content-type", "").startswith("application/json")
                        else "That code has expired or was used. Show a new one.")
@@ -124,3 +132,23 @@ def pair(url: str):
         raise ApiError("The server did not hand over a key.")
     store.save_ca(pem)
     return server, key
+
+
+def _wait_for_approval(server, request, ctx):
+    """Long-poll /api/pair/wait until the key, a refusal or an expiry. Returns the key; raises ApiError for the other two."""
+    end = time.time() + 150  # the server lets a request live two minutes; this is only a stop against a server that never answers
+    while time.time() < end:
+        req = urllib.request.Request(server + "/api/pair/wait", data=json.dumps({"request": request}).encode(), method="POST",
+                                     headers={"content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=40, context=ctx) as r:
+                answer = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            try:
+                words = json.loads(e.read()).get("error")
+            except ValueError:
+                words = None
+            raise ApiError(words or "The pairing did not go through.")
+        if answer.get("key"):
+            return answer["key"]
+    raise ApiError("Nobody answered on the Mac. Scan a new code.")

@@ -109,7 +109,26 @@ class AgainstMock(unittest.TestCase):
         bad = api.Api(self.a.server, "wrong", "handheld-t")
         with self.assertRaises(api.ApiError) as e:
             bad.sessions()
-        self.assertEqual(str(e.exception), "bad key")
+        self.assertEqual(str(e.exception), "This device is not paired with this Mac (or was removed). Pair it again.")
+
+    def test_8_pairing_waits_for_the_mac_and_says_how_it_ended(self):
+        mode = os.path.join(self.state, "pair_mode")
+        words = []
+        try:
+            for outcome, text in (("deny", "The pairing was refused on the Mac."),
+                                  ("expire", "That pairing request has expired. Scan a new code.")):
+                open(mode, "w").write(outcome)
+                with self.assertRaises(api.ApiError) as e:
+                    api.pair(self.link, progress=words.append)
+                self.assertEqual(str(e.exception), text)
+            open(mode, "w").write("allow")
+            before = len(words)
+            server, key = api.pair(self.link, progress=words.append)
+            self.assertEqual(key, self.a.key)
+            self.assertEqual(words[before:], ["Waiting for approval on the Mac…"])
+        finally:
+            os.path.exists(mode) and os.remove(mode)
+        self.assertIn("POST /api/pair/wait client=None", open(os.path.join(self.state, "calls.log")).read())
 
     def test_7_a_bad_pairing_link(self):
         with self.assertRaises(api.ApiError):

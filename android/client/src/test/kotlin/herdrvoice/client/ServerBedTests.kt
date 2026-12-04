@@ -1,5 +1,5 @@
 // The calls to a herdr-voice server, against a real one: the server of this repository, started beside the
-// test bed of ios/tools/testbed (tools/bed-server.sh), with the bed's fake agents behind it. Nothing here
+// test bed of ios/tools/testbed (tools/testbed-server.sh), with the bed's fake agents behind it. Nothing here
 // touches the real server or the real account's herdr-core.
 package herdrvoice.client
 
@@ -47,6 +47,27 @@ object ServerBed {
     /** A pairing link, asked for the way the person's computer asks: from the server's machine, with the key. */
     fun pairingLink(): String =
         json.parseToJsonElement(api().call("POST", "/api/pair-code", ByteArray(0))).jsonObject.getValue("url").jsonPrimitive.content
+
+    /**
+     * Plays the person at the server's computer: waits for the first pairing request and answers it. Returns what it
+     * saw (the device name), once the answer is given.
+     */
+    fun answerNextPairing(allow: Boolean): java.util.concurrent.Future<String> =
+        java.util.concurrent.Executors.newSingleThreadExecutor().submit<String> {
+            val me = api()
+            val end = System.currentTimeMillis() + 20_000
+            while (System.currentTimeMillis() < end) {
+                val list = json.parseToJsonElement(me.call("GET", "/api/pair-requests")).jsonObject.getValue("requests") as kotlinx.serialization.json.JsonArray
+                val first = list.firstOrNull()?.jsonObject
+                if (first != null) {
+                    val body = buildJsonObject { put("request", first.getValue("id").jsonPrimitive.content); put("allow", allow) }.toString().toByteArray()
+                    me.call("POST", "/api/pair-requests/answer", body, "application/json")
+                    return@submit first.getValue("name").jsonPrimitive.content
+                }
+                Thread.sleep(100)
+            }
+            error("no pairing request came")
+        }
 }
 
 private fun eventually(what: String, seconds: Int = 20, check: () -> Boolean) {
@@ -76,9 +97,13 @@ class ServerBedTests {
     @Test fun aPairingLinkIsTradedForTheKeyOnce() {
         val link = ServerBed.pairingLink()
         assertTrue(Pairing.isLink(link), link)
-        val got = Pairing.pair(link)
+        val person = ServerBed.answerNextPairing(allow = true)
+        var waited = false
+        val got = Pairing.pair(link) { waited = true }
+        assertTrue(waited, "the screen is told it waits")
+        assertEquals("Android phone", person.get())
         assertEquals(ServerBed.server, got.server)
-        assertEquals(ServerBed.paired.key, got.key)
+        assertTrue(got.key.isNotEmpty() && got.key != ServerBed.paired.key, "the device gets a key of its own, not the shared one")
         assertEquals(ServerBed.paired.caPem.trim(), got.caPem.trim())
         // What pairing gave is enough to call the server.
         assertTrue(ServerApi(got, "paired-device", "Paired").sessions().sessions.isNotEmpty())
@@ -87,9 +112,24 @@ class ServerBedTests {
         assertFailsWith<ServerError.Said> { Pairing.pair("https://example.invalid/") }
     }
 
+    @Test fun aPairingTheMacRefusesIsToldInWords() {
+        val person = ServerBed.answerNextPairing(allow = false)
+        val e = assertFailsWith<ServerError.Said> { Pairing.pair(ServerBed.pairingLink(), deviceName = "Handheld") }
+        assertEquals("The pairing was refused on the Mac.", e.message)
+        assertEquals("Handheld", person.get())
+    }
+
+    @Test fun aPairingRequestThatIsGoneIsToldAsExpired() {
+        val e = assertFailsWith<ServerError.Said> {
+            ServerBed.api().call("POST", "/api/pair/wait", """{"request":"no-such-request"}""".toByteArray(), "application/json")
+        }
+        assertEquals("That pairing request has expired. Scan a new code.", e.message)
+    }
+
     @Test fun aWrongKeyAndAnotherAuthorityAreToldApart() {
         val p = ServerBed.paired
-        assertFailsWith<ServerError.BadKey> { ServerApi(Paired(p.server, "not-the-key", p.caPem), "x", "X").sessions() }
+        val bad = assertFailsWith<ServerError.BadKey> { ServerApi(Paired(p.server, "not-the-key", p.caPem), "x", "X").sessions() }
+        assertEquals("This device is not paired with this Mac (or was removed). Pair it again.", bad.message)
         // An authority that did not sign the server's certificate: any other certificate will do.
         val other = OTHER_CA
         assertFailsWith<ServerError.Certificate> { ServerApi(Paired(p.server, p.key, other), "x", "X").sessions() }

@@ -214,7 +214,12 @@ async function loadHistory(t) {
 }
 async function api(path, opts = {}) {
   const r = await fetch(path + (path.includes("?") ? "&" : "?") + "audio=1", { ...opts, headers: { ...(opts.headers || {}), "x-voice-key": key, "x-voice-client": clientId, "x-voice-name": "Web page" } });
-  if (r.status === 401) { key = ""; store.set("voice-key", ""); show(false); throw new Error("That key was not accepted."); }
+  if (r.status === 401) { // this device is not paired (or was removed): say so, and offer the way back in
+    key = ""; store.set("voice-key", ""); show(false);
+    const j = await r.json().catch(() => ({})); const words = j.error || "This device is not paired with this Mac (or was removed). Pair it again.";
+    $("gate").firstElementChild.textContent = words + " Scan a new pairing code, or paste an access key.";
+    throw new Error(words);
+  }
   const j = await r.json(); if (!r.ok && j.error) throw new Error(j.error); return j;
 }
 function show(ok) { if (!ok) $("stop").hidden = true;
@@ -598,11 +603,21 @@ if (navigator.locks) wantSpeaking("first");
 $("speak").onclick = () => { if (speaking !== false) return; waiting?.abort(); waiting = null; wantSpeaking("steal"); };
 $("refresh").onclick = () => loadSessions().catch(e => add("err", e.message));
 $("save").onclick = () => { key = $("key").value.trim(); store.set("voice-key", key); $("key").value = ""; boot(); };
-async function pairFromLink() { // opened from a pairing QR code: trade the one-time code for the key
+async function pairFromLink() { // opened from a pairing QR code: trade the one-time code for the key, once the Mac allows it
   const m = /[#&]pair=([A-Za-z0-9_-]{20,80})/.exec(location.hash); if (!m) return;
   history.replaceState(null, "", location.pathname);
-  try { const r = await fetch("/api/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: m[1] }) });
-    const j = await r.json(); if (j.key) { key = j.key; store.set("voice-key", key); } else pairError = j.error || "Pairing failed."; } catch { pairError = "Pairing failed."; }
+  const post = (path, body) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    const r = await post("/api/pair", { code: m[1], name: "Web page" }); const j = await r.json();
+    if (j.key) { key = j.key; store.set("voice-key", key); return; }
+    if (r.status !== 202 || !j.request) { pairError = j.error || "Pairing failed."; return; }
+    $("gate").hidden = false; $("gate").firstElementChild.textContent = "Waiting for approval on the Mac…";
+    for (;;) { // long polls; each answer is the key, a refusal, an expiry, or "still waiting"
+      const w = await post("/api/pair/wait", { request: j.request }); const wj = await w.json();
+      if (wj.key) { key = wj.key; store.set("voice-key", key); return; }
+      if (!wj.pending) { pairError = wj.error || "Pairing failed."; return; }
+    }
+  } catch { pairError = "Pairing failed."; }
 }
 let pairError = "";
 async function boot() { annPaint(); await pairFromLink(); if (pairError) { $("gate").firstElementChild.textContent = pairError + " Or paste the access key."; pairError = ""; }

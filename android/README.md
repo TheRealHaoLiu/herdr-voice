@@ -37,7 +37,7 @@ client of a herdr-voice server (`../server`), as that server's web page works. F
   server's own certificate authority as the only one trusted for it, sessions, a thread's record, the device's
   stream, speech to text on the server, the person's words, Allow and Deny, stop, the pin. Its tests run against the
   real server of this repository, started beside the test bed with the bed's fake agents behind it
-  (`tools/bed-server.sh`; it keeps a throwaway key under the bed's folder and listens on loopback only), and a
+  (`tools/testbed-server.sh`; it keeps a throwaway key under the bed's folder and listens on loopback only; it asks for approval of every pairing, even from this computer, and the tests play the person who allows or denies it), and a
   stand-in for the speech worker.
 - `app/`: the app, and beside it the trial it began as.
   - **Herdr Voice** (`MainActivity.kt`, `Model.kt`, `VoiceService.kt`, `Voice.kt`): the threads on the left, the open
@@ -73,11 +73,13 @@ client of a herdr-voice server (`../server`), as that server's web page works. F
     the phone app does (the build packs them in from their one copy in the repository); a `config` already there
     is left as it is.
   - **Through a server** (`ClientModel.kt`): the app pairs with a herdr-voice server by the pairing link its
-    machine hands out, and from then on is one of its devices, like the web page: the server lists the agents,
+    machine hands out (the link only asks: the app shows "Waiting for approval on the Mac…" until the person allows
+    it there, or says in words that it was refused or ran out; the app calls itself "Android phone" for that
+    question), and from then on is one of its devices, like the web page: the server lists the agents,
     says which lines this device reads aloud, transcribes what is said and judges it. The voice is the server's
     (sent with each line when a speech worker runs there) or one of the device's own; a line that comes without a
     voice is read by the device's own when its models are loaded. The words shown while talking are made on the
-    device, for showing only. The server's access key is kept in the app's private storage. Muting is the
+    device, for showing only. The key the server gave this device at pairing (its own, not shared with other devices) is kept in the app's private storage. If the server stops accepting it (the device was removed on the Mac), the app says "This device is not paired with this Mac (or was removed). Pair it again." and waits for a new pairing. Muting is the
     device's own: the server has no mute and counts a line as heard when it hands it over. On leaving the mode
     (or going over to another server) the app tells the server so (`POST /api/leave`); a server that just stops
     hearing from a device goes on counting it as connected for most of a minute, and in that time took the next
@@ -130,7 +132,7 @@ Needs a JDK (17 or newer) and the Android SDK with platform 36 and its build too
     sh android/build.sh :ssh:test    # the connection's tests; starts the test bed of ios/tools/testbed
     sh android/build.sh :client:test # the server calls' tests; starts the bed and a server beside it (needs bun)
 
-Everything built or downloaded stays in `~/Library/Caches/herdr-voice-monorepo-build/android`
+Everything built or downloaded stays in `~/Library/Caches/herdr-voice-build/android`
 (`HERDR_VOICE_ANDROID_BUILD`), never in the working copy: build products, Gradle's own files, the models.
 Your own application id goes in `android/local.properties` (git ignores it) as `herdrvoice.applicationId=…`; without
 it the app is `com.example.herdrvoice`. The code's own package stays `com.example.herdrvoice` either way, so with

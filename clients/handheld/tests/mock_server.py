@@ -63,6 +63,9 @@ def speak(t, text, hz=660, kind="progress"):
         stream_lock.notify_all()
 
 
+pair_polls = [0]
+
+
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -79,9 +82,23 @@ class H(http.server.BaseHTTPRequestHandler):
         open(f"{STATE}/calls.log", "a").write(calls[-1] + "\n")
         if u.path == "/api/pair":
             ok = json.loads(body or b"{}").get("code") == CODE
-            return self.reply({"key": KEY} if ok else {"error": "That code has expired or was already used. Show a new one."}, 200 if ok else 403)
+            if ok:
+                pair_polls[0] = 0
+                return self.reply({"request": "req-1", "expires_in": 120}, 202)  # a valid code only asks; the Mac answers
+            return self.reply({"error": "That code has expired or was already used. Show a new one."}, 403)
+        if u.path == "/api/pair/wait":
+            # the outcome is the word in STATE/pair_mode: allow (default), deny, expire; the first poll is always "still waiting"
+            mode = open(f"{STATE}/pair_mode").read().strip() if os.path.exists(f"{STATE}/pair_mode") else "allow"
+            pair_polls[0] += 1
+            if json.loads(body or b"{}").get("request") != "req-1" or mode == "expire":
+                return self.reply({"error": "That pairing request has expired. Scan a new code."}, 403)
+            if pair_polls[0] == 1:
+                return self.reply({"pending": True})
+            if mode == "deny":
+                return self.reply({"error": "The pairing was refused on the Mac."}, 403)
+            return self.reply({"key": KEY})
         if self.headers.get("x-voice-key") != KEY:
-            return self.reply({"error": "bad key"}, 401)
+            return self.reply({"error": "This device is not paired with this Mac (or was removed). Pair it again."}, 401)
         t = q.get("t", [""])[0]
         if u.path == "/api/sessions":
             return self.reply({"sessions": SESSIONS, "device": self.headers.get("x-voice-client"), "pin": {"device": None, "mine": False}})

@@ -6,8 +6,8 @@
 //   - the rules that need the sound (phantom guard, the phrase for yes, the phrase that stops) run here, where speech is
 //     transcribed, ported from the phone app (rules.ts);
 //   - speech itself is done by a worker on this machine that takes jobs over loopback-only routes (speech.ts).
-import { timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { Core, Host, RPCError, installedFiles, loadPrograms } from "./core.ts";
 import { SpeechJobs, toSpeechWav } from "./speech.ts";
@@ -532,10 +532,42 @@ async function stream(c: Client, after: number, waitSecs: number) {
 
 // ---- http -----------------------------------------------------------------------------------
 const ipOf = (req: Request, server: any) => String(server.requestIP(req)?.address ?? "").replace(/^::ffff:/, "");
-function authed(req: Request) {
-  const k = Buffer.from(req.headers.get("x-voice-key") ?? ""), p = Buffer.from(PSK);
-  return k.length === p.length && timingSafeEqual(k, p);
+// One key per paired device (devices.json in the state folder keeps only a SHA-256 of each, never the key). The shared key
+// (`psk`) is for programs on this machine only: the helper, its speech worker and the page opened here.
+type Device = { id: string; name: string; ip_at_pairing: string; hash: string; created: number; last_seen: number };
+const DEVICES_FILE = `${STATE}/devices.json`;
+let devices: Device[] = (() => { try { const d = JSON.parse(readFileSync(DEVICES_FILE, "utf8")); return Array.isArray(d) ? d.filter((x: any) => x && typeof x.hash === "string") : []; } catch { return []; } })();
+let devicesSaved = 0;
+function saveDevices() {
+  const tmp = `${DEVICES_FILE}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(devices, null, 1), { mode: 0o600 });
+  chmodSync(tmp, 0o600); renameSync(tmp, DEVICES_FILE); devicesSaved = Date.now();
 }
+const sha256 = (s: string) => createHash("sha256").update(s).digest();
+function addDevice(name: string, ip: string): string {
+  const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+  const now = Date.now();
+  devices.push({ id: Buffer.from(crypto.getRandomValues(new Uint8Array(9))).toString("base64url"), name, ip_at_pairing: ip, hash: sha256(key).toString("hex"), created: now, last_seen: now });
+  saveDevices();
+  console.log(`device added: ${name}`);
+  return key;
+}
+function deviceOf(key: string): Device | null {
+  const h = sha256(key);
+  let found: Device | null = null;
+  for (const d of devices) { const dh = Buffer.from(d.hash, "hex"); if (dh.length === h.length && timingSafeEqual(dh, h)) found = d; }
+  return found;
+}
+function authed(req: Request, ip: string) {
+  const given = req.headers.get("x-voice-key") ?? "";
+  if (ip === LOOP) { const k = Buffer.from(given), p = Buffer.from(PSK); if (k.length === p.length && timingSafeEqual(k, p)) return true; }
+  const d = given ? deviceOf(given) : null;
+  if (!d) return false;
+  d.last_seen = Date.now();
+  if (Date.now() - devicesSaved > 60000) try { saveDevices(); } catch {}
+  return true;
+}
+const NOT_PAIRED = "This device is not paired with this Mac (or was removed). Pair it again.";
 // Pairing: a program on this machine asks for a one-time code (2 minutes, single use) and shows it as a QR code. The page or
 // the handheld trades it for the access key, so the long-lived key itself is never put on screen.
 const pairCodes = new Map<string, number>();
@@ -547,11 +579,60 @@ function newPairCode() {
   pairCodes.set(code, Date.now() + 120000);
   return { code, expires_in: 120, url: `https://${LAN_HOST}:${PORT}/#pair=${code}`, cert_url: `http://${LAN_HOST}:${PORT + 1}/ca.crt` };
 }
-function redeemPairCode(code: string): string | null {
+function redeemPairCode(code: string): boolean {
   const exp = pairCodes.get(code);
-  if (!exp || exp < Date.now()) { if (++pairMisses >= 5) { pairCodes.clear(); pairMisses = 0; } return null; } // repeated wrong guesses void every code
+  if (!exp || exp < Date.now()) { if (++pairMisses >= 5) { pairCodes.clear(); pairMisses = 0; } return false; } // repeated wrong guesses void every code
   pairCodes.delete(code); pairMisses = 0;
-  return PSK;
+  return true;
+}
+// A valid code only asks: the person on this machine answers Allow or Deny (the Mac helper shows the question), and only
+// Allow releases the key, once, to the device that asked. A request lives two minutes from the moment it was made.
+type PairRequest = { id: string; name: string; ip: string; created: number; state: "pending" | "allowed" | "denied"; wake: Set<() => void> };
+const pairRequests = new Map<string, PairRequest>();
+const PAIR_LIFE_MS = Math.max(200, num(process.env.HERDR_VOICE_PAIR_LIFE_MS, 120000)); // tests shorten it
+const PAIR_WAIT_MS = num(process.env.HERDR_VOICE_PAIR_WAIT_MS, 25000); // longest one /api/pair/wait holds
+// Test hook: ask for approval even when the request comes from this machine (normally it needs none).
+const PAIR_ASK_LOCAL = process.env.HERDR_VOICE_PAIR_APPROVAL === "always";
+const pairName = (v: unknown) => (typeof v === "string" ? v : "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 40) || "A device";
+function sweepPairRequests() {
+  for (const [id, r] of pairRequests) if (r.created + PAIR_LIFE_MS < Date.now()) {
+    pairRequests.delete(id);
+    if (r.state === "pending") console.log(`pairing request expired: ${r.name} at ${r.ip}`);
+    for (const w of r.wake) w();
+  }
+}
+setInterval(sweepPairRequests, 2000).unref?.();
+function newPairRequest(name: unknown, ip: string) {
+  sweepPairRequests();
+  const id = Buffer.from(crypto.getRandomValues(new Uint8Array(18))).toString("base64url");
+  const r: PairRequest = { id, name: pairName(name), ip, created: Date.now(), state: "pending", wake: new Set() };
+  pairRequests.set(id, r);
+  console.log(`pairing request: ${r.name} at ${ip}`);
+  return { request: id, expires_in: Math.round(PAIR_LIFE_MS / 1000) };
+}
+const pairGone = () => json({ error: "That pairing request has expired. Scan a new code." }, 403);
+async function pairWait(id: string): Promise<Response> {
+  sweepPairRequests();
+  let r = pairRequests.get(id);
+  if (!r) return pairGone();
+  if (r.state === "pending" && PAIR_WAIT_MS > 0) {
+    const mine = r;
+    await new Promise<void>(res => { const t = setTimeout(res, PAIR_WAIT_MS); mine.wake.add(() => { clearTimeout(t); res(); }); });
+    r = pairRequests.get(id);
+    if (!r) return pairGone();
+  }
+  if (r.state === "allowed") { pairRequests.delete(id); return json({ key: addDevice(r.name, r.ip) }); } // handed out once, and only its hash is kept
+  if (r.state === "denied") { pairRequests.delete(id); return json({ error: "The pairing was refused on the Mac." }, 403); }
+  return json({ pending: true });
+}
+function pairAnswer(id: string, allow: boolean): boolean {
+  sweepPairRequests();
+  const r = pairRequests.get(id);
+  if (!r || r.state !== "pending") return false;
+  r.state = allow ? "allowed" : "denied";
+  console.log(`pairing request ${allow ? "allowed" : "denied"}: ${r.name} at ${r.ip}`);
+  for (const w of r.wake) w();
+  return true;
 }
 const json = (o: unknown, code = 200) => new Response(JSON.stringify(o), { status: code, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", heic: "image/heic", pdf: "application/pdf", txt: "text/plain; charset=utf-8" };
@@ -562,11 +643,17 @@ async function route(req: Request, server: any): Promise<Response> {
     return new Response(Bun.file(`${ROOT}/index.html`), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   if (!u.pathname.startsWith("/api/")) return new Response("not found", { status: 404 });
   if (req.method === "POST" && u.pathname === "/api/pair") {
-    let code = ""; try { code = String((await req.json()).code ?? ""); } catch {}
-    const key = redeemPairCode(code);
-    return key ? json({ key }) : json({ error: "That code has expired or was already used. Show a new one." }, 403);
+    let code = "", name: unknown = ""; try { const b = await req.json(); code = String(b.code ?? ""); name = b.name; } catch {}
+    if (!redeemPairCode(code)) return json({ error: "That code has expired or was already used. Show a new one." }, 403);
+    const ip = ipOf(req, server);
+    if (ip === LOOP && !PAIR_ASK_LOCAL) return json({ key: addDevice(pairName(name), ip) }); // the page opened on this machine needs no approval
+    return json(newPairRequest(name, ip), 202);
   }
-  if (!authed(req)) return json({ error: "bad key" }, 401);
+  if (req.method === "POST" && u.pathname === "/api/pair/wait") {
+    let id = ""; try { id = String((await req.json()).request ?? ""); } catch {}
+    return pairWait(id);
+  }
+  if (!authed(req, ipOf(req, server))) return json({ error: NOT_PAIRED }, 401);
   if (u.pathname.startsWith("/api/speech/")) { // the speech worker taking and returning jobs: this machine only
     if (ipOf(req, server) !== LOOP) return json({ error: "only from this machine" }, 403);
     if (req.method === "GET" && u.pathname === "/api/speech/next") return json({ job: await speech.next(Number(u.searchParams.get("wait") ?? 0)) });
@@ -576,6 +663,29 @@ async function route(req: Request, server: any): Promise<Response> {
   if (req.method === "POST" && u.pathname === "/api/pair-code") {
     if (ipOf(req, server) !== LOOP) return json({ error: "only from this machine" }, 403);
     return MODE === "network" ? json(newPairCode()) : json({ error: "The network mode is off: the server only listens on this machine. Switch it on first." }, 409);
+  }
+  if (u.pathname === "/api/devices" || u.pathname === "/api/devices/remove") { // listing and cutting off devices: this machine only
+    if (ipOf(req, server) !== LOOP) return json({ error: "only from this machine" }, 403);
+    if (req.method === "GET" && u.pathname === "/api/devices") return json({ devices: devices.map(d => ({ id: d.id, name: d.name, created: d.created, last_seen: d.last_seen })) });
+    if (req.method === "POST" && u.pathname === "/api/devices/remove") {
+      let b: any = {}; try { b = await req.json(); } catch {}
+      const i = devices.findIndex(d => d.id === String(b.id ?? ""));
+      if (i < 0) return json({ error: "no such device" }, 404);
+      const [d] = devices.splice(i, 1); saveDevices();
+      console.log(`device removed: ${d.name}`);
+      return json({ ok: true });
+    }
+  }
+  if (u.pathname === "/api/pair-requests" || u.pathname === "/api/pair-requests/answer") { // the helper on this machine asking and answering
+    if (ipOf(req, server) !== LOOP) return json({ error: "only from this machine" }, 403);
+    if (req.method === "GET" && u.pathname === "/api/pair-requests") {
+      sweepPairRequests();
+      return json({ requests: [...pairRequests.values()].filter(r => r.state === "pending").map(r => ({ id: r.id, name: r.name, ip: r.ip, age_s: Math.floor((Date.now() - r.created) / 1000) })) });
+    }
+    if (req.method === "POST" && u.pathname === "/api/pair-requests/answer") {
+      let b: any = {}; try { b = await req.json(); } catch {}
+      return pairAnswer(String(b.request ?? ""), b.allow === true) ? json({ ok: true }) : json({ error: "no such pairing request" }, 404);
+    }
   }
   const c = clientOf(req);
   const wantAudio = u.searchParams.get("audio") !== "0";

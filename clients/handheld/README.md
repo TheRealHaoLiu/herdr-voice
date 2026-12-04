@@ -26,7 +26,10 @@ Design and reasons: `DESIGN.md`.
 Open the **Voice** tile in the launcher (or run `packaging/herdr-voice`).
 
 1. **Pair (once).** On the server's machine, ask the server for a pairing code (see the server's README, "Pairing") and
-   show its link as a QR code. Point the device's camera at it and press ENTER. The code is good for two minutes.
+   show its link as a QR code. Point the device's camera at it and press ENTER. The code is good for two minutes. The
+   screen then says "Waiting for approval on the Mac…": allow the device in the box the Mac helper shows. The device gets a
+   key of its own; the Mac's settings list it under "Paired devices" and can remove it alone. A removed device is told
+   "This device is not paired with this Mac (or was removed). Pair it again." (menu M, "Pair again").
 2. **PIN (optional).** After pairing it asks "Set a PIN?". Press ENTER alone for none, or type any keys and ENTER, then
    the same again. With a PIN the access key is stored encrypted and the app asks for the PIN each time it starts.
 3. **Talk.** Hold SPACE, speak, release. Your words appear, then the reply is shown and spoken. A recording stops at two

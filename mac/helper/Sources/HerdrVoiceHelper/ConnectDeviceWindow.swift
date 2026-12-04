@@ -162,3 +162,74 @@ final class ConnectDeviceWindow: NSObject, NSWindowDelegate {
         previousApp = nil
     }
 }
+
+/// The question "A device wants to pair": a small window that comes to the front (the one place the helper takes the focus,
+/// because someone has to answer) with Allow and Deny. What is asked and how it ends is `PairApprovals` (Kit).
+@MainActor
+final class PairApprovalWindow: NSObject, NSWindowDelegate {
+    let request: PairRequest
+    /// Called once with the answer; a window closed some other way (the close button) is a Deny.
+    var onAnswer: (Bool) -> Void = { _ in }
+    private let window: NSWindow
+    private var answered = false
+    private var previousApp: NSRunningApplication?
+
+    init(_ r: PairRequest) {
+        request = r
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 150), styleMask: [.titled, .closable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.title = PairApprovalWords.title
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.delegate = self
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 150))
+        let message = NSTextField(wrappingLabelWithString: PairApprovalWords.message(r))
+        message.font = .systemFont(ofSize: 13, weight: .semibold)
+        message.frame = NSRect(x: 20, y: 90, width: 340, height: 40)
+        let detail = NSTextField(wrappingLabelWithString: PairApprovalWords.detail)
+        detail.font = .systemFont(ofSize: 12)
+        detail.textColor = .secondaryLabelColor
+        detail.frame = NSRect(x: 20, y: 52, width: 340, height: 34)
+        let allow = NSButton(title: PairApprovalWords.allow, target: self, action: #selector(allowClicked))
+        // No default button: this window jumps in front of whatever the person is typing, and a stray Return must not pair
+        // an unknown device. Allow is a click; Escape is Deny.
+        allow.frame = NSRect(x: 270, y: 12, width: 90, height: 28)
+        let deny = NSButton(title: PairApprovalWords.deny, target: self, action: #selector(denyClicked))
+        deny.keyEquivalent = "\u{1b}"
+        deny.frame = NSRect(x: 172, y: 12, width: 90, height: 28)
+        for v in [message, detail, allow, deny] as [NSView] { content.addSubview(v) }
+        window.contentView = content
+    }
+
+    func open() {
+        let front = NSWorkspace.shared.frontmostApplication
+        previousApp = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        window.center()
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// The request is gone (it ran out): the window closes without an answer.
+    func dismiss() {
+        answered = true
+        window.close()
+    }
+
+    @objc private func allowClicked() { finish(true) }
+    @objc private func denyClicked() { finish(false) }
+
+    private func finish(_ allow: Bool) {
+        guard !answered else { return }
+        answered = true
+        onAnswer(allow)
+        window.close()
+    }
+
+    func windowWillClose(_ n: Notification) {
+        if !answered { answered = true; onAnswer(false) }   // the close button says no
+        previousApp?.activate()
+        previousApp = nil
+    }
+}

@@ -22,11 +22,15 @@ final class SettingsView: NSView {
     var onOpenPage: () -> Void = {}
     var onCopyKey: () -> Void = {}
     var onConnect: () -> Void = {}
+    /// Remove was pressed for a paired device (the app asks first).
+    var onRemoveDevice: (PairedDevice) -> Void = { _ in }
     /// A microphone or a speaker picked in the Audio group.
     var onPickDevice: (AudioRole, AudioDeviceItem) -> Void = { _, _ in }
 
     /// The size with the longest server status (five lines); a shorter status moves what is below it up.
-    static let size = NSSize(width: 500, height: 918)
+    static let size = NSSize(width: 500, height: 918 + devicesHeight)
+    /// The Paired devices list's height (its header and a scrolling list of rows): everything from the Indicator group down sits this much lower.
+    static let devicesHeight: CGFloat = 136
     /// The Audio group's height: everything from the Server group down sits this much lower.
     static let audioHeight: CGFloat = 120
     static let statusMaxHeight: CGFloat = 76
@@ -56,6 +60,8 @@ final class SettingsView: NSView {
     private let device = NSTextField(labelWithString: "")
     private let logPath = NSTextField(labelWithString: "")
     private var portRefused = false
+    private let deviceRows = DeviceRows(frame: .zero)
+    private let deviceScroll = NSScrollView()
 
     override var isFlipped: Bool { true }
 
@@ -175,19 +181,30 @@ final class SettingsView: NSView {
             x += width + 2
         }
 
-        header("Indicator", y: 578)
+        header(PairedDeviceWords.header, y: 574)
+        deviceScroll.frame = NSRect(x: 20, y: 596, width: w - 40, height: Self.devicesHeight - 64)
+        deviceScroll.hasVerticalScroller = true
+        deviceScroll.drawsBackground = false
+        deviceScroll.borderType = .bezelBorder
+        deviceScroll.documentView = deviceRows
+        deviceRows.onRemove = { [unowned self] d in self.onRemoveDevice(d) }
+        deviceRows.width = deviceScroll.contentSize.width
+        addSubview(deviceScroll)
+
+        let d = Self.devicesHeight
+        header("Indicator", y: 578 + d)
         let home = NSButton(title: "Move back to the corner", target: self, action: #selector(moveHome))
-        home.frame = NSRect(x: 14, y: 600, width: 200, height: 28)
+        home.frame = NSRect(x: 14, y: 600 + d, width: 200, height: 28)
         addSubview(home)
 
-        header("Status", y: 644)
-        line(model, y: 668)
-        line(server, y: 688)
-        line(device, y: 708)
-        line(logPath, y: 728)
+        header("Status", y: 644 + d)
+        line(model, y: 668 + d)
+        line(server, y: 688 + d)
+        line(device, y: 708 + d)
+        line(logPath, y: 728 + d)
         logPath.isSelectable = true
         let finder = NSButton(title: "Show in Finder", target: self, action: #selector(showLog))
-        finder.frame = NSRect(x: 14, y: 750, width: 140, height: 28)
+        finder.frame = NSRect(x: 14, y: 750 + d, width: 140, height: 28)
         addSubview(finder)
         for v in subviews[movedFrom...] { v.frame.origin.y += Self.audioHeight }   // under the Audio group
         below = subviews[belowFrom...].map { ($0, $0.frame.minY) }
@@ -238,6 +255,11 @@ final class SettingsView: NSView {
         logPath.stringValue = "Event log: \(s.logPath)"
     }
 
+    /// The Paired devices list: a row per device (name, last seen, Remove), or the words that say why there is none.
+    func showDevices(_ shown: PairedDevices.Shown, now: Date = Date()) {
+        deviceRows.show(shown, now: now)
+    }
+
     /// The items are added one by one, so two devices with the same title would both stay (the model numbers them anyway).
     private func show(_ p: AudioDevicePopUp, in popUp: NSPopUpButton, for role: AudioRole) {
         shownDevices[role] = p
@@ -282,6 +304,50 @@ final class SettingsView: NSView {
     override func draw(_ dirty: NSRect) {
         NSColor.windowBackgroundColor.setFill()
         bounds.fill()
+    }
+}
+
+/// The rows of the Paired devices list, top to bottom (flipped, so the first device is at the top).
+@MainActor
+final class DeviceRows: NSView {
+    var onRemove: (PairedDevice) -> Void = { _ in }
+    var width: CGFloat = 440
+    private var devices: [PairedDevice] = []
+    private static let rowHeight: CGFloat = 26
+    override var isFlipped: Bool { true }
+
+    func show(_ shown: PairedDevices.Shown, now: Date) {
+        for v in subviews { v.removeFromSuperview() }
+        devices = []
+        func word(_ text: String, _ y: CGFloat) {
+            let t = NSTextField(labelWithString: text)
+            t.font = .systemFont(ofSize: 12); t.textColor = .secondaryLabelColor
+            t.frame = NSRect(x: 6, y: y, width: width - 12, height: 16)
+            addSubview(t)
+        }
+        switch shown {
+        case .problem(let words): word(words, 4)
+        case .list(let list):
+            devices = list
+            if list.isEmpty { word(PairedDeviceWords.none, 4) }
+            for (i, d) in list.enumerated() {
+                let y = CGFloat(i) * Self.rowHeight
+                let label = NSTextField(labelWithString: PairedDeviceWords.line(d, now: now))
+                label.font = .systemFont(ofSize: 12)
+                label.lineBreakMode = .byTruncatingTail
+                label.frame = NSRect(x: 6, y: y + 5, width: width - 100, height: 16)
+                let b = NSButton(title: PairedDeviceWords.remove, target: self, action: #selector(removeClicked(_:)))
+                b.controlSize = .small; b.font = .systemFont(ofSize: 11)
+                b.tag = i
+                b.frame = NSRect(x: width - 82, y: y + 1, width: 74, height: 22)
+                addSubview(label); addSubview(b)
+            }
+        }
+        setFrameSize(NSSize(width: width, height: max(CGFloat(devices.count) * Self.rowHeight, 26)))
+    }
+
+    @objc private func removeClicked(_ b: NSButton) {
+        if devices.indices.contains(b.tag) { onRemove(devices[b.tag]) }
     }
 }
 

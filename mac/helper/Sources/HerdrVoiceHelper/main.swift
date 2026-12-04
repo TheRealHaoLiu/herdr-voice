@@ -60,8 +60,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var serverSettings = ServerSettings()
     private var herdrDownTold = false
     private var connectWindow: ConnectDeviceWindow?
+    private var pairApprovals: PairApprovals?
+    private var pairWatchPort: Int?
+    private var pairWindows: [String: PairApprovalWindow] = [:]
     private var pairing: (link: PairingLink?, failure: String?, asked: Int) = (nil, nil, 0)
     private var pairingTimer: Timer?
+    private var devicesTimer: Timer?
 
     func applicationWillTerminate(_ note: Notification) {
         server?.stopAtQuit()
@@ -227,16 +231,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         v.onCopyKey = { [unowned self] in self.copyKey() }
         v.onConnect = { [unowned self] in self.openConnect() }
         v.onPickDevice = { [unowned self] role, item in self.useDevice(item, for: role) }
+        v.onRemoveDevice = { [unowned self] d in self.confirmRemove(d) }
         // the Audio pop-ups follow devices coming and going, and the defaults, while the window is open
         audioDevices.watch { [weak self] in self?.refresh() }
         w.onClose = { [unowned self] in
             self.events?.write("settings: window closed")
             self.audioDevices.stopWatching()
+            self.devicesTimer?.invalidate(); self.devicesTimer = nil
             self.settingsWindow = nil
         }
         settingsWindow = w
         v.show(settingsSnapshot())
+        // the paired devices: read now, and again every few seconds while the window is open
+        refreshDevices()
+        devicesTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshDevices() }
+        }
         w.open()
+    }
+
+    private func devicesList() -> PairedDevices? {
+        guard serverPhase.isRunning else { return nil }
+        let state = serverState, port = serverSettings.port, events = self.events
+        return PairedDevices(.init(fetch: { try await ServerPairing.devices(state: state, port: port) },
+                                   remove: { id in try await ServerPairing.remove(state: state, port: port, device: id) },
+                                   log: { events?.write($0) }))
+    }
+
+    /// The Paired devices list in the settings window, read from the server.
+    private func refreshDevices() {
+        guard let w = settingsWindow else { return }
+        guard let list = devicesList() else { w.view.showDevices(.problem("The server is not running.")); return }
+        Task { [weak self] in
+            let shown = await list.refresh()
+            await MainActor.run { self?.settingsWindow?.view.showDevices(shown) }
+        }
+    }
+
+    /// Remove was pressed: ask first (Return confirms; it only affects that one device), then cut it off.
+    private func confirmRemove(_ d: PairedDevice) {
+        guard let list = devicesList() else { return }
+        let alert = NSAlert()
+        alert.messageText = PairedDeviceWords.confirmTitle(d)
+        alert.informativeText = PairedDeviceWords.confirmDetail
+        alert.addButton(withTitle: PairedDeviceWords.remove)   // the default button: Return confirms
+        alert.addButton(withTitle: PairedDeviceWords.cancel)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { [weak self] in
+            let shown = await list.remove(d)
+            await MainActor.run { self?.settingsWindow?.view.showDevices(shown) }
+        }
     }
 
     private func settingsSnapshot() -> SettingsSnapshot {
@@ -359,6 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.serverSettings = ServerSettings.read(state: state, environment: env)   // `setup` may record an address
                     self.refresh()
                     self.refreshConnect()
+                    self.updatePairWatch()
                 }
             }))
         if ServerSwitchSetting.isOn(defaults) {
@@ -406,6 +451,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { await s?.restart() }
         refresh()
         refreshConnect()
+        updatePairWatch()
+    }
+
+    /// While the server runs in the network mode, a device that scans a pairing code asks and waits: look for those requests
+    /// and ask the person (Allow or Deny). Otherwise nothing is looked at and every open question is taken away.
+    private func updatePairWatch() {
+        let want = serverPhase.isRunning && serverSettings.mode == .network
+        let port = serverSettings.port
+        if want, pairWatchPort == port, pairApprovals != nil { return }
+        if let old = pairApprovals {
+            pairApprovals = nil; pairWatchPort = nil
+            Task { await old.stop() }
+        }
+        guard want else { return }
+        let state = serverState, events = self.events
+        let watch = PairApprovals(.init(
+            fetch: { try await ServerPairing.requests(state: state, port: port) },
+            answer: { id, allow in try await ServerPairing.answer(state: state, port: port, request: id, allow: allow) },
+            show: { [weak self] r in await MainActor.run { self?.showPairQuestion(r) } },
+            dismiss: { [weak self] id in await MainActor.run { self?.closePairQuestion(id) } },
+            log: { events?.write($0) }))
+        pairApprovals = watch
+        pairWatchPort = port
+        Task { await watch.start() }
+    }
+
+    private func showPairQuestion(_ r: PairRequest) {
+        guard pairWindows[r.id] == nil else { return }
+        let w = PairApprovalWindow(r)
+        w.onAnswer = { [weak self] allow in
+            guard let self else { return }
+            self.pairWindows[r.id] = nil
+            let watch = self.pairApprovals
+            Task { await watch?.respond(to: r.id, allow: allow) }
+        }
+        pairWindows[r.id] = w
+        w.open()
+    }
+
+    private func closePairQuestion(_ id: String) {
+        guard let w = pairWindows.removeValue(forKey: id) else { return }
+        w.dismiss()
     }
 
     private func openPage() {

@@ -122,11 +122,12 @@ class ClientModel(private val app: Context, private val voice: Voice) : AppModel
 
     /**
      * Trades a pairing link's one-time code for the server's key and connects. Returns null when it worked,
-     * else what went wrong in words for the screen.
+     * else what went wrong in words for the screen (a refusal or an expiry on the computer included).
+     * `onWaiting` is called when the server has asked the person on its computer and the answer is awaited.
      */
-    suspend fun pair(link: String): String? = withContext(main) {
+    suspend fun pair(link: String, onWaiting: () -> Unit = {}): String? = withContext(main) {
         try {
-            val p = io { Pairing.pair(link) }
+            val p = io { Pairing.pair(link, onWaiting = { scope.launch { onWaiting() } }) }
             kept.edit().putString("server", p.server).putString("key", p.key).putString("ca", p.caPem).apply()
             say("paired with ${p.server}")
             connect(p)

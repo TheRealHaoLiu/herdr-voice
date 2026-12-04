@@ -70,7 +70,13 @@ If Python proves too slow or too heavy in a few hundred MB of RAM, the fallback 
 
 ## Access key and the optional PIN
 
-- Pairing uses the server's one-time code (`POST /api/pair`), so the long-lived key is never typed or shown.
+- Pairing uses the server's one-time code (`POST /api/pair`), so the long-lived key is never typed or shown. The code
+  only asks: the server answers 202 with a request, the screen says "Waiting for approval on the Mac…", and the app
+  long-polls `POST /api/pair/wait` until the person allows it on the Mac (the key arrives, once), denies it ("The pairing
+  was refused on the Mac.") or the two minutes run out ("That pairing request has expired. Scan a new code."). The app
+  sends the label "Handheld" so the Mac can say which device asks. The key it gets is its own (one key per device), stored as
+  before; if the Mac removes the device, the server answers 401 "This device is not paired with this Mac (or was removed).
+  Pair it again." and the app shows those words (menu M, "Pair again", pairs it anew).
 - **The device's camera reads the pairing QR code.** The QR holds the server address and a one-time code that lasts two
   minutes; the app photographs it, decodes it, and trades the code for the key. Untested: whether a fixed-focus camera
   reads a QR off a laptop screen.

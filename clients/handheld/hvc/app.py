@@ -366,7 +366,7 @@ class App:
         test_link = os.environ.get("HVC_TEST_PAIR_URL")  # tests hand over the link the camera would have read
         if test_link:
             try:
-                server, key = api.pair(test_link)
+                server, key = api.pair(test_link, progress=lambda t: self.set(pair_note=t))
             except api.ApiError as e:
                 return self.set(pair_note=f"{e} ENTER to try again.")
             cfg = store.config(); cfg["server"] = server; store.save_config(cfg)
@@ -387,7 +387,7 @@ class App:
             if text:
                 self.set(pair_note="Found it. Pairing…")
                 try:
-                    server, key = api.pair(text)
+                    server, key = api.pair(text, progress=lambda t: self.set(pair_note=t))
                 except api.ApiError as e:
                     return self.set(pair_note=f"{e} ENTER to try again.")
                 cfg = store.config(); cfg["server"] = server; store.save_config(cfg)

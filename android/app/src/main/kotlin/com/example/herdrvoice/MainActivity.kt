@@ -279,7 +279,7 @@ class MainActivity : Activity() {
         // A pairing link from the computer the server runs on: the app goes into the client mode and pairs.
         i?.getStringExtra("pair")?.let { link ->
             Hub.setMode(this, Mode.CLIENT)
-            scope.launch { toast(client?.pair(link) ?: "Paired with the server.") }
+            scope.launch { toast(client?.pair(link) { runOnUiThread { toast("Waiting for approval on the Mac…") } } ?: "Paired with the server.") }
         }
         val host = i?.getStringExtra("host")
         if (host != null) {
@@ -418,7 +418,7 @@ class MainActivity : Activity() {
         }
         val words = TextView(this).apply {
             text = "The computer the server runs on hands out a pairing link that works once, for two minutes (server/README.md, \"Pairing\"). " +
-                "Type or paste it here." + (client?.pairedServer()?.let { "\n\nPaired now with $it." } ?: "")
+                "Type or paste it here, then allow the pairing on that computer." + (client?.pairedServer()?.let { "\n\nPaired now with $it." } ?: "")
             textSize = 13f; setPadding(0, 0, 0, dp(8))
         }
         val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(words); addView(link) }
@@ -429,7 +429,7 @@ class MainActivity : Activity() {
                 val c = client
                 if (text.isEmpty() || c == null) return@setPositiveButton
                 toast("Pairing…")
-                scope.launch { toast(c.pair(text) ?: "Paired with the server.") }
+                scope.launch { toast(c.pair(text) { runOnUiThread { toast("Waiting for approval on the Mac…") } } ?: "Paired with the server.") }
             }.show()
     }
 

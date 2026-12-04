@@ -73,7 +73,7 @@ nothing else. The optional home check (`pin-home`) stops the server when this ma
 
 ### Pairing
 
-A device trades a one-time code (two minutes, single use) for the access key, so the key itself is never shown. A code is
+A device trades a one-time code (two minutes, single use) for a key of its own, so the shared access key is never shown. A code is
 handed out only to a request from this machine that carries the key:
 
 ```sh
@@ -82,6 +82,38 @@ printf 'x-voice-key: %s\n' "$(cat "$s/psk")" | curl -s --cacert "$s/tls/ca.crt" 
 ```
 
 The answer holds `url` (open it on a phone, or show it as a QR code for the handheld's camera) and `cert_url`.
+
+Scanning the code only **asks**. The device posts the code with a short label for itself (`POST /api/pair`
+`{code, name}`; the name is cut to 40 characters and stripped of control characters). A valid code is used up as before
+and the server answers `202` with a `request` id, not the key. The person at this machine then answers Allow or Deny:
+the Mac helper shows the question "A device wants to pair" (see its README, "Connect a Device…"); anything else on this
+machine can list the waiting requests with `GET /api/pair-requests` and answer with `POST /api/pair-requests/answer`
+`{request, allow}`. Meanwhile the device long-polls `POST /api/pair/wait` `{request}` (up to 25 seconds a call): it gets
+`{"key": ...}` once the request is allowed (the key is handed out once, then the request is gone), `{"pending": true}`
+when the time runs out and nobody has answered yet (ask again), `403 "The pairing was refused on the Mac."` after a
+Deny, and `403 "That pairing request has expired. Scan a new code."` for an unknown or run-out request. A request lives
+two minutes from the moment it was made. The one exception is a request that comes from this machine itself (the web
+page opened on this Mac): it needs no approval and gets its key at once. The console gets one line per request made,
+allowed, denied or run out (the device's name and address; never the key or the code).
+
+**One key per device.** The key a device gets is its own: 32 random bytes, made fresh when the pairing is allowed (or at once
+for the page opened on this Mac) and handed out once. The server keeps only a SHA-256 of it, with the device's name, the
+address it paired from and when it was created and last seen, in `devices.json` in the state folder (mode 0600, written to a
+temporary file and renamed into place). The key itself is never stored or logged; the console gets one line, with the name
+only, when a device is added and when one is removed. The shared key in `psk` is for programs on this machine only (the Mac
+helper, its speech worker, the page opened here): from any other address the server accepts only a known device key, compared
+in constant time. `last_seen` is kept up to date in memory and written at most once a minute. A key that is wrong, or was
+removed, gets `401` with "This device is not paired with this Mac (or was removed). Pair it again."
+
+From this machine, with the shared key, `GET /api/devices` lists the paired devices (`{devices: [{id, name, created,
+last_seen}]}`, never a key) and `POST /api/devices/remove` `{id}` cuts one off (`200`, or `404`): the next request of that
+device is refused, while the other devices go on. A request that device already has waiting (a long poll) is not stopped; it
+ends in its own time and the device's next call is the refused one. The Mac helper's settings window shows this list with a
+Remove button per device.
+
+**Moving from the shared key.** A device that was paired before this and still holds the shared key is refused when it
+connects from the network (`401`, the message above); it has to pair again. That is accepted: a device had to pair again
+after a certificate change anyway.
 
 ## The web page
 
@@ -123,22 +155,30 @@ body text is at least 4.5:1 against its background. It allows zoom.
 | `guard` | `false` switches the phantom guard off. Default on. |
 | `stop` | The phrase that stops the agent; default "Sierra Tango". While it clashes with the host's phrase for yes it is not used. |
 
-The state folder `~/.local/state/herdr-voice` (`HERDR_VOICE_STATE`) holds the access key (`psk`), the certificate
+The state folder `~/.local/state/herdr-voice` (`HERDR_VOICE_STATE`) holds the access key (`psk`, for this machine only), the paired devices (`devices.json`, hashes of their keys), the certificate
 (`tls/`), `mode`, `address`, `port`, and `tmp/` for converting clips. Environment variables used by the tests
 and for unusual set-ups: `HERDR_VOICE_PORT`, `HERDR_VOICE_MODE`, `HERDR_VOICE_BIND`, `HERDR_VOICE_DIR`,
 `HERDR_VOICE_HC` (the herdr-core command), `HERDR_VOICE_FFMPEG`, and the timings `HERDR_VOICE_COLLECT_WAIT_MS`,
-`HERDR_VOICE_GRACE_MS`, `HERDR_VOICE_POLL_MS`, `HERDR_VOICE_WATCH_MS`.
+`HERDR_VOICE_GRACE_MS`, `HERDR_VOICE_POLL_MS`, `HERDR_VOICE_WATCH_MS`. For pairing, tests also set
+`HERDR_VOICE_PAIR_APPROVAL=always` (ask for approval even for a request from this machine itself, so one address is
+enough to try it), `HERDR_VOICE_PAIR_LIFE_MS` (how long a request lives, 120000) and `HERDR_VOICE_PAIR_WAIT_MS` (how long
+one wait call holds, 25000).
 
 The server keeps no conversation of its own: the record on each host is the conversation.
 
 ## Routes
 
-Every route under `/api/` except `/api/pair` needs the access key (`x-voice-key`). `t` is a terminal address (`t7`, or
+Every route under `/api/` except `/api/pair` and `/api/pair/wait` needs a key (`x-voice-key`): the device's own, or from this machine the shared access key. `t` is a terminal address (`t7`, or
 `machine/t7`).
 
 | Route | What |
 |---|---|
-| `POST /api/pair` `{code}` | the access key for a one-time code |
+| `POST /api/pair` `{code, name?}` | a one-time code asks to pair: `202 {request, expires_in}`; the key comes by `/api/pair/wait` once the Mac allows it (a request from this machine itself gets `{key}` at once) |
+| `POST /api/pair/wait` `{request}` | long poll (up to 25 s): `{key}` once allowed (only once), `{pending: true}` on timeout, `403` when refused or expired |
+| `GET /api/pair-requests` | the pairing requests waiting for an answer, `{requests: [{id, name, ip, age_s}]}` (from this machine only) |
+| `POST /api/pair-requests/answer` `{request, allow}` | Allow or Deny one request: `200`, or `404` when it is gone (from this machine only) |
+| `GET /api/devices` | the paired devices, `{devices: [{id, name, created, last_seen}]}` (from this machine only, with the shared key) |
+| `POST /api/devices/remove` `{id}` | cut one device off: `200`, or `404` when there is none (from this machine only, with the shared key) |
 | `POST /api/pair-code` | a one-time code (from this machine only, network mode only) |
 | `GET /api/sessions` | agents on this machine and on connected machines; the pin. Each session's `parent` is the address of the nearest listed session above it in herdr-core's `parent` chain (unlisted ancestors are passed over), or `null`. `unheard` is how many of its lines wait unheard (the note's heard mark against its record), for a badge beside it |
 | `GET /api/history?t=&limit=` | opens the thread: its record, both sides (the person's lines with `device` and `deviceName`); lines this device is to read now come on the stream instead; `speaker: {mine, name, pinned}` says where its replies are read aloud (display only) |
@@ -169,8 +209,9 @@ speech to text, and it reads in the Mac's system voice, chosen in System Setting
 
 Whoever can use the page can type into any listed agent, and some agents may run without permission prompts. Treat the
 access key like a shell login. HTTPS only (the second, plain-HTTP port serves the public certificate and nothing else).
-The access key is compared in constant time. The certificate authority can only vouch for the addresses the server listens
-on, and its signing key is deleted when it is made. Speech jobs and pairing codes are only handed out on this machine.
+Every paired device has its own key (only a hash is kept), the shared key works only from this machine, and a device can be removed alone. Keys are compared in constant time. The certificate authority can only vouch for the addresses the server listens
+on, and its signing key is deleted when it is made. Speech jobs and pairing codes are only handed out on this machine, and so are the list of waiting pairing requests and
+the answer to them, and so are the device list and its removal: a scanned code alone never gives away a key.
 
 ## Tests
 
@@ -179,7 +220,7 @@ cd server && bun test
 ```
 
 The tests never reach herdr-core: `tests/hc` is a stand-in for `hc` (JSON-RPC for `hc connect`, and the commands `hear`
-runs), put first on the server's `PATH`. Everything they write is under `~/Library/Caches/herdr-voice-monorepo-build/server/`:
+runs), put first on the server's `PATH`. Everything they write is under `~/Library/Caches/herdr-voice-build/server/`:
 the state folder with a throwaway key and certificate, the stand-in machines' folders, and the hosts' data folders, into
 which the server installs the real `host/say` and `host/hear`. The server listens on a free loopback port. A mock speech
 worker answers jobs. The files:
@@ -188,6 +229,7 @@ worker answers jobs. The files:
 |---|---|
 | `tests/rules.test.ts` | the ported rules, with the phone app's own test cases |
 | `tests/routes.test.ts` | the routes the page and the handheld use, through the real `hear` and `say` |
+| `tests/pair.test.ts` | pairing with approval: 202, a device key of its own after Allow (once), Deny, expiry, this machine's own page, the two helper routes for this machine only, one key per device (two devices, removal of one, `devices.json` holds no key, the shared key refused from a network address) |
 | `tests/handheld.test.ts` | the handheld's own client code (`clients/handheld/hvc/api.py`) against this server: pairing, the chain check, its routes |
 | `tests/settings.test.ts` | the settings, the host's phrase for yes, the page |
 | `tests/page.test.ts` | the page's talk-over decisions, session list order and tree, heading, reply line and "from" label, cut out of `index.html` and run against stand-ins |

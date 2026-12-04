@@ -626,9 +626,34 @@ where a first-time device gets the certificate (`cert_url`). After two minutes i
 asks again. In the local mode it explains that the server has to listen on the local network too for a phone or a
 handheld, and offers Open the Web Page and Copy Access Key for a browser on this Mac. The code itself is never logged.
 
+**Allowing a device.** Scanning the code only asks: the device waits and the server holds its request for two minutes
+(`server/README.md`, "Pairing"). While the server runs in the network mode, the helper reads the waiting requests
+(`GET /api/pair-requests` from this Mac, with the key, trusting the state folder's certificate authority, every 1.5
+seconds; not at all when the server is off or in the local mode). For each new request it shows a small window that
+comes to the front, the one place the helper takes the focus because someone has to answer: "A device wants to pair",
+"<name> at <address> wants to pair with this Mac.", with Allow and Deny. Neither is the default button: the window jumps in front of whatever
+the person is typing, so a stray Return does nothing; Allow is a click, and Escape is Deny. Closing the window counts
+as Deny. The answer goes back with `POST /api/pair-requests/answer`, and only Allow lets the server hand a key of its own to
+that device. If the request runs out before the answer (the server drops it after two minutes), the window closes by
+itself; switching the server off closes every open question. A request from the web page opened on this Mac needs no
+question. What is decided is `PairApprovals` in the Kit (`PairApproval.swift`: each request shown once, taken away when
+gone, no change on screen while the server does not answer); the window is `PairApprovalWindow` (the app). Tested with
+a stand-in for the server's two routes (`PairApprovalTests`); the window itself and the real calls over TLS are not
+tried by the tests.
+
+**Paired devices.** Every paired device has its own key, so one can be cut off without pairing the others again. The settings
+window's Server section lists them under "Paired devices": the name and when it was last seen ("5 min ago", "never" when it
+has not used its key since it was paired), with a Remove button each. Remove asks "Remove <name>? It will have to pair
+again." (Return confirms; it only affects that device). The list comes from `GET /api/devices` from this Mac, with the key, and
+is read when the window opens, after every removal (`POST /api/devices/remove`) and every 5 seconds while it is open; with the
+server off it says so. What is decided is `PairedDevices` and `PairedDeviceWords` in the Kit (`PairedDevices.swift`), tested
+with a stand-in for the server's two routes (`PairedDevicesTests`); the list in the window and the real calls over TLS are not
+tried by the tests. Devices that were paired with the shared key before this have to pair again.
+
 **The event log** gets one line per server event: the kit and runtime found at the start, started (with the port),
 stopped, exited with a code, retry N of 3, stopped by itself four times, port in use, and the settings changed (switch,
-port, mode), the page opened, the key copied, a pairing code shown; never the key or a code.
+port, mode), the page opened, the key copied, a pairing code shown, a pairing request shown, allowed, denied or gone, a paired device removed (its name only)
+before an answer (the device's name and address); never the key or a code.
 
 ## The event log
 
@@ -695,7 +720,7 @@ or the phone app does it when it connects). The helper does not install them.
 
 From the repository root (build output stays out of the working copy):
 
-    B=$HOME/Library/Caches/herdr-voice-monorepo-build/mac-helper
+    B=$HOME/Library/Caches/herdr-voice-build/mac-helper
     swift build --package-path mac/helper --scratch-path "$B/build"
     swift test  --package-path mac/helper --scratch-path "$B/build"
     sh mac/helper/build.sh "$B/out"        # makes $B/out/HerdrVoiceHelper.app
@@ -759,7 +784,8 @@ transport is only tried against folders and ports where nothing answers.
 | `Sources/HerdrVoiceHelperKit/SettingsModel.swift` | what the panel's menu (`PanelMenu`) and the settings window (`SettingsSnapshot`) show |
 | `Sources/HerdrVoiceHelperKit/EventLog.swift` | the event log |
 | `Sources/HerdrVoiceHelperKit/LocalServer.swift` | the server the helper runs: its settings and their checks, the kit, the runtime, the launch (arguments, environment, the guard), the status words, the retry rule, the pairing link and the "Connect a Device" content, the Server section |
-| `Sources/HerdrVoiceHelperKit/ServerProcess.swift` | running it: its process group and the pipe that ends with the helper, its last lines, the port probe, `ServerSupervisor` (start, stop, retries, port in use, restart), the pairing call |
+| `Sources/HerdrVoiceHelperKit/ServerProcess.swift` | running it: its process group and the pipe that ends with the helper, its last lines, the port probe, `ServerSupervisor` (start, stop, retries, port in use, restart), the pairing calls and the paired-device calls |
+| `Sources/HerdrVoiceHelperKit/PairedDevices.swift` | the paired devices: the server's list, the words beside each (last seen), the removal question, `PairedDevices` |
 | `Sources/HerdrVoiceHelperKit/HerdrReach.swift` | "Herdr is not running" |
 | `Sources/HerdrVoiceHelperKit/LineReading.swift` | `LineReading`: follows a line across readings and says what to read when the system voice ends early; the voice cut probe's arguments |
 | `Sources/HerdrVoiceHelperKit/SystemSpeech.swift` | the server's voice jobs in the system voice (`say -o`), AIFF to WAV |
