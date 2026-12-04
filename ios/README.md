@@ -30,7 +30,10 @@ As the Android app (`../android`), the app works in one of two modes, chosen at 
 
   Tried in the simulator against the test server (`android/tools/testbed-server.sh`) on 4 December 2026: pairing with
   approval, the agent list, a thread, a typed message, a permission request allowed, a spoken message heard by a
-  stand-in speech worker, the reply read aloud, and the switch back. Not yet tried on a phone.
+  stand-in speech worker, the reply read aloud, and the switch back. The same day on an iPhone 16 Pro against the
+  server the Mac helper runs, over Wi-Fi from the main network to the Mac on the guest network: paired by the code
+  with Allow on the Mac, a spoken message reached a real agent, and its reply was read in the server's voice. Not
+  tried on the phone: mute, the pin, the phone's own voice in this mode, a permission request, the background.
 
   The server can hand the same line over twice (a thread opened again right after the line was handed over, before
   its heard mark is written); the phone reads a thread's line once.
