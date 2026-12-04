@@ -5,13 +5,13 @@ import XCTest
 
 /// A scratch folder with the real host commands installed in it (`host/install`), the `hc` stub of the host tests first on
 /// `PATH`, and its own `HOME`, so nothing outside the folder is read or written and the real `hc` is never reached.
-/// Every folder is under `~/Library/Caches/herdr-voice-monorepo-build/mac-helper/tests/`.
+/// Every folder is under `~/Library/Caches/herdr-voice-build/mac-helper/tests/`.
 final class TestBed {
     static let repo: URL = URL(fileURLWithPath: #filePath)   // mac/helper/Tests/HerdrVoiceHelperKitTests/TestBed.swift
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
     static let cacheRoot = URL(fileURLWithPath: NSHomeDirectory())
-        .appendingPathComponent("Library/Caches/herdr-voice-monorepo-build/mac-helper/tests", isDirectory: true)
+        .appendingPathComponent("Library/Caches/herdr-voice-build/mac-helper/tests", isDirectory: true)
 
     let root: URL
     let home: URL, bin: URL, stub: URL, data: URL, state: URL
@@ -19,7 +19,7 @@ final class TestBed {
 
     init() throws {
         root = Self.cacheRoot.appendingPathComponent(UUID().uuidString.lowercased(), isDirectory: true)
-        guard root.path.contains("/Library/Caches/herdr-voice-monorepo-build/mac-helper/tests/"),
+        guard root.path.contains("/Library/Caches/herdr-voice-build/mac-helper/tests/"),
               !root.path.contains("/.local/share/herdr-voice") else { throw CommandError("unsafe scratch folder") }
         home = root.appendingPathComponent("home"); bin = root.appendingPathComponent("bin")
         stub = root.appendingPathComponent("stub"); data = root.appendingPathComponent("data"); state = root.appendingPathComponent("state")

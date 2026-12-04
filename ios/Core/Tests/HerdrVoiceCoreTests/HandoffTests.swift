@@ -7,7 +7,7 @@ final class HandoffTests: BedTestCase {
     let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAnotherKeyAlreadyThere0123456789ABCDEFGHIJKLM user@elsewhere"
 
     func scratchHome() throws -> URL {
-        let u = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/herdr-voice-monorepo-build/handoff/\(UUID().uuidString.prefix(8))")
+        let u = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/herdr-voice-build/handoff/\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
         return u
     }

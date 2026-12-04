@@ -3,12 +3,12 @@
 #
 # Nothing is installed on a device. Build products, Gradle's own downloads and its project cache all
 # stay in the cache folder ($HERDR_VOICE_ANDROID_BUILD, default
-# ~/Library/Caches/herdr-voice-monorepo-build/android), never in the working copy.
+# ~/Library/Caches/herdr-voice-build/android), never in the working copy.
 # Needs a JDK (17 or newer) and the Android SDK with platform 36 and its build tools; JAVA_HOME and
 # ANDROID_HOME are used when set, otherwise the places Homebrew puts them. Run tools/fetch.sh first.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
-cache=${HERDR_VOICE_ANDROID_BUILD:-$HOME/Library/Caches/herdr-voice-monorepo-build/android}
+cache=${HERDR_VOICE_ANDROID_BUILD:-$HOME/Library/Caches/herdr-voice-build/android}
 export HERDR_VOICE_ANDROID_BUILD="$cache"
 if [ -z "${JAVA_HOME:-}" ] && [ -d /opt/homebrew/opt/openjdk@21 ]; then export JAVA_HOME=/opt/homebrew/opt/openjdk@21; fi
 if [ -z "${ANDROID_HOME:-}" ] && [ -d /opt/homebrew/share/android-commandlinetools ]; then

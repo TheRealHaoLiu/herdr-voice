@@ -26,7 +26,7 @@ team and a bundle identifier of your own. Open `App/HerdrVoice.xcodeproj` and bu
 `HerdrVoice` scheme. For a simulator build without signing:
 
     xcodebuild -project ios/App/HerdrVoice.xcodeproj -scheme HerdrVoice -sdk iphonesimulator \
-      -derivedDataPath "$HOME/Library/Caches/herdr-voice-monorepo-build/dd" \
+      -derivedDataPath "$HOME/Library/Caches/herdr-voice-build/dd" \
       CODE_SIGNING_ALLOWED=NO build
     sh ios/tools/check-app.sh <the built HerdrVoice.app>
 
@@ -34,11 +34,11 @@ team and a bundle identifier of your own. Open `App/HerdrVoice.xcodeproj` and bu
 
 Logic tests, no network:
 
-    cd ios/Core && swift test --scratch-path "$HOME/Library/Caches/herdr-voice-monorepo-build/core-build" \
+    cd ios/Core && swift test --scratch-path "$HOME/Library/Caches/herdr-voice-build/core-build" \
       --filter LogicTests
 
 The full run, which also starts an isolated herdr-core and a loopback SSH server (port 22832)
-under `~/Library/Caches/herdr-voice-monorepo-build/` and stops them again:
+under `~/Library/Caches/herdr-voice-build/` and stops them again:
 
     sh ios/tools/testbed/run-tests.sh
 

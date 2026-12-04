@@ -17,7 +17,7 @@ final class BundleTrialTests: XCTestCase {
         let fm = FileManager.default
         let stamp = UUID().uuidString.lowercased().prefix(8)
         // the stand-in hc accepts only a fake hosts folder under the server tests' cache
-        let serverCache = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/herdr-voice-monorepo-build/server")
+        let serverCache = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/herdr-voice-build/server")
         let fake = serverCache.appendingPathComponent("trial-bundle-\(stamp)/fake")
         let root = TestBed.cacheRoot.appendingPathComponent("trial-bundle-\(stamp)")
         let home = root.appendingPathComponent("home"), stateDir = root.appendingPathComponent("state")

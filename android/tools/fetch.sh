@@ -1,6 +1,6 @@
 #!/bin/sh
 # fetch.sh: downloads what the app and the speech trial need into the cache folder ($HERDR_VOICE_ANDROID_BUILD,
-# default ~/Library/Caches/herdr-voice-monorepo-build/android), under dl/, and unpacks the models there.
+# default ~/Library/Caches/herdr-voice-build/android), under dl/, and unpacks the models there.
 # About 1 GB of downloads, 1.3 GB unpacked. Each file is checked against the checksum written here;
 # a file already there and correct is not fetched again. Nothing goes into the working copy or onto a device.
 #
@@ -10,7 +10,7 @@
 #   two voices to compare in the trial: Piper "lessac" medium, and Kokoro 0.19
 #   how words are pronounced, for both voices: lexicon-en-us.txt (sherpa-onnx 2 ignores a voice's espeak-ng-data)
 set -eu
-cache=${HERDR_VOICE_ANDROID_BUILD:-$HOME/Library/Caches/herdr-voice-monorepo-build/android}
+cache=${HERDR_VOICE_ANDROID_BUILD:-$HOME/Library/Caches/herdr-voice-build/android}
 base=https://github.com/k2-fsa/sherpa-onnx/releases/download
 
 get() { # get <folder> <file name> <url> <sha256>

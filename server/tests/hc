@@ -14,7 +14,7 @@ import base64, fcntl, json, os, pwd, subprocess, sys, time
 
 D = os.environ.get("HC_FAKE_DIR", "")
 # the account's own home, not $HOME: the tests give every process a scratch HOME
-CACHE = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "Library/Caches/herdr-voice-monorepo-build/server/")
+CACHE = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "Library/Caches/herdr-voice-build/server/")
 if not D or not os.path.realpath(D).startswith(os.path.realpath(CACHE)):
     sys.stderr.write("hc stub: HC_FAKE_DIR must be under the build cache folder\n"); sys.exit(97)
 HERE = os.path.dirname(os.path.realpath(__file__))

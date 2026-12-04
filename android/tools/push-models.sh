@@ -5,7 +5,7 @@
 # ANDROID_SERIAL chooses the device when more than one is attached.
 set -eu
 app=${1:-com.example.herdrvoice}
-cache=${HERDR_VOICE_ANDROID_BUILD:-$HOME/Library/Caches/herdr-voice-monorepo-build/android}
+cache=${HERDR_VOICE_ANDROID_BUILD:-$HOME/Library/Caches/herdr-voice-build/android}
 dest=/sdcard/Android/data/$app/files/models
 adb shell "[ -d '$dest' ]" || { echo "push-models.sh: no $dest on the device; open the app once first" >&2; exit 2; }
 for m in parakeet/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8 supertonic/sherpa-onnx-supertonic-3-tts-int8-2026-05-11 piper/vits-piper-en_US-lessac-medium kokoro/kokoro-en-v0_19; do

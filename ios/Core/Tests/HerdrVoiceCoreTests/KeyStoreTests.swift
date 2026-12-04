@@ -3,7 +3,7 @@ import XCTest
 
 final class KeyStoreTests: XCTestCase {
     func scratch() -> URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/herdr-voice-monorepo-build/keystore/\(UUID().uuidString.prefix(8))/key.pem")
+        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/herdr-voice-build/keystore/\(UUID().uuidString.prefix(8))/key.pem")
     }
 
     func testFileKeyIsCreatedOnceReloadedAndPrivate() throws {

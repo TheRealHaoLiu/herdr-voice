@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 export const SERVER_DIR = `${import.meta.dir}/..`;
 export const TESTS = import.meta.dir;
 export const REPO = `${SERVER_DIR}/..`;
-export const CACHE = `${homedir()}/Library/Caches/herdr-voice-monorepo-build/server`;
+export const CACHE = `${homedir()}/Library/Caches/herdr-voice-build/server`;
 const SYS_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 // Bun's TLS check does not take the name constraint the server's certificate authority carries (it may vouch only for the
 // addresses it names), so these tests do not check the chain; the handheld test does, with Python's OpenSSL.

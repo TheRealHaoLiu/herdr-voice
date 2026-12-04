@@ -1,7 +1,7 @@
 # Sourced by the test bed scripts. Defines where everything lives and the clean
 # environment the isolated herdr-core runs in. Everything is under the cache folder.
-TB="${HVTB:-$HOME/Library/Caches/herdr-voice-monorepo-build/tb}"
-case "$TB" in "$HOME/Library/Caches/herdr-voice-monorepo-build/"*) ;; *) echo "testbed: refusing a test bed outside the cache folder: $TB" >&2; return 1 2>/dev/null || exit 1;; esac
+TB="${HVTB:-$HOME/Library/Caches/herdr-voice-build/tb}"
+case "$TB" in "$HOME/Library/Caches/herdr-voice-build/"*) ;; *) echo "testbed: refusing a test bed outside the cache folder: $TB" >&2; return 1 2>/dev/null || exit 1;; esac
 TB_HOME="$TB/h"              # the HOME of the isolated core and of every ssh session
 TB_SSH="$TB/ssh"
 TB_PORT="${HVTB_PORT:-22832}"

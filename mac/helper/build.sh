@@ -4,7 +4,7 @@
 # There is no default folder: the app is never put in ~/Applications or anywhere else unasked. Nothing is opened,
 # registered or installed, and no login item is made. The bundle is signed ad hoc (no keychain, no identity).
 # Build products stay in the cache folder ($HERDR_VOICE_HELPER_BUILD, default
-# ~/Library/Caches/herdr-voice-monorepo-build/mac-helper/build), never in the working copy.
+# ~/Library/Caches/herdr-voice-build/mac-helper/build), never in the working copy.
 # A bundle already at <output-folder>/HerdrVoiceHelper.app is moved to the Trash, not deleted.
 # The bundle carries the voice server (Contents/Resources/server-kit) and, when this machine has one, its bun.
 set -eu
@@ -18,7 +18,7 @@ case "$out/" in
   "$repo"/*) echo "build.sh: the output folder is inside the working copy; give one outside it" >&2; exit 2;;
 esac
 mkdir -p "$out"
-scratch=${HERDR_VOICE_HELPER_BUILD:-$HOME/Library/Caches/herdr-voice-monorepo-build/mac-helper/build}
+scratch=${HERDR_VOICE_HELPER_BUILD:-$HOME/Library/Caches/herdr-voice-build/mac-helper/build}
 
 swift build -c release --disable-keychain --package-path "$here" --scratch-path "$scratch"
 bin=$(swift build -c release --disable-keychain --package-path "$here" --scratch-path "$scratch" --show-bin-path)

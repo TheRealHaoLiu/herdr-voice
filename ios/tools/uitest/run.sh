@@ -2,8 +2,8 @@
 # run.sh build                     build the test bundle (once)
 # run.sh <Test> <name> [button]    run one test (LockAndShoot, Island, Tap, Dump) against the booted simulator;
 #                                  needs HV_BUNDLE (the app's bundle id) and HV_SIM (the simulator id) in the environment.
-# Output (screenshots) goes to $HV_SHOTS, default ~/Library/Caches/herdr-voice-monorepo-build/shots3.
-C=$HOME/Library/Caches/herdr-voice-monorepo-build; D="$(cd "$(dirname "$0")" && pwd)"
+# Output (screenshots) goes to $HV_SHOTS, default ~/Library/Caches/herdr-voice-build/shots3.
+C=$HOME/Library/Caches/herdr-voice-build; D="$(cd "$(dirname "$0")" && pwd)"
 SHOTS=${HV_SHOTS:-$C/shots3}; mkdir -p "$SHOTS"
 if [ "$1" = build ]; then
   xcodebuild -project "$D/LockTests.xcodeproj" -scheme LockTests -destination "platform=iOS Simulator,id=$HV_SIM" \
