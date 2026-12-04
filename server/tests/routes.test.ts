@@ -93,7 +93,7 @@ describe("sessions", () => {
 describe("typed messages go through hear", () => {
   test("the host commands are installed the way the phone app installs them", async () => {
     await page("/api/history?t=t7");
-    for (const f of ["say", "hear", "instruction", "programs/claude-code", "programs/codex", "programs/opencode"])
+    for (const f of ["say", "hear", "hooks", "instruction", "programs/claude-code", "programs/codex", "programs/opencode"])
       expect(readFileSync(`${run.localData}/${f}`, "utf8")).toBe(readFileSync(`${REPO}/${f.startsWith("programs/") ? f : "host/" + f}`, "utf8"));
     expect(existsSync(`${run.localData}/config`)).toBe(false); // the phone app owns config
   });

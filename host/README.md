@@ -1,13 +1,15 @@
 # host
 
-The two commands a host runs for herdr-voice, and what installs them. They follow
-[CONTRACT.md](../CONTRACT.md). Both are POSIX `sh` and use only POSIX tools (sed, awk, tr, cut,
-cksum, date, mkdir, mv). Neither needs anything installed.
+The commands a host runs for herdr-voice, and what installs them. They follow
+[CONTRACT.md](../CONTRACT.md). `say` and `hear` are POSIX `sh` and use only POSIX tools (sed, awk, tr, cut,
+cksum, date, mkdir, mv); neither needs anything installed. `hooks` is POSIX `sh` too, and reads and writes the
+programs' JSON settings with `python3`.
 
 | File | What |
 |---|---|
 | `say` | what an agent runs to speak |
 | `hear` | what a client runs to deliver the person's words to an agent, and to answer, stop and so on |
+| `hooks` | checks, puts in place or takes out the hook that runs `say --forgot` in an agent's program (needs `python3`) |
 | `instruction` | the standing instruction, with `{say}` and `{yes}` placeholders |
 | `install` | `install <target-dir>` copies the above and `../programs/` into a directory |
 | `tests/` | `sh host/tests/run.sh` |
@@ -164,6 +166,49 @@ is not there twice.
 The status reader decodes JSON `\uXXXX` escapes to UTF-8, surrogate pairs included, so a request
 that holds one compares equal to the same text the client was shown. A lone surrogate is left as
 written.
+
+## hooks
+
+```
+hooks --terminal <id> [--check | --diff | --fix | --remove]
+hooks --program <name> --config <dir> [--check | --diff | --fix | --remove]
+```
+
+An agent's program has the standing instruction only from the message that carried it: a new session, `/clear` and a
+compaction leave it without. A hook of the program runs `say --forgot` then (see `say`), so the next message carries it
+again. `hooks` keeps that hook in place.
+
+**Which file.** With `--terminal`, the program is the one herdr-core names in the terminal's status (`app`), and the
+folder is the one that program reads: the variable its description names (`configenv`), read from the environment of
+the program's own process (`foreground.pid`; `/proc/<pid>/environ` on Linux, `ps -E` on macOS), else the description's
+default (`configdir`). The file is the description's `hookfile` in that folder. So the same pane reports
+`~/.claude-work/settings.json` when its Claude Code was started with `CLAUDE_CONFIG_DIR=~/.claude-work`, and nothing
+about any one machine is built in. `--program` and `--config` name both by hand. A program whose description has no
+`hookfile` has no hook (`no-hooks`).
+
+**The hook.** In the file, under `hooks.SessionStart`, one group with the matcher `^(startup|clear|compact)$` and one
+command: `[ -x <say> ] && <say> --forgot >/dev/null 2>&1; exit 0`, where `<say>` is this folder's `say` (under `~` when
+it is in the home folder). A resumed or forked session keeps its conversation and is left out. Any other hook that runs
+`say --forgot` (an older `PostCompact` one) is a voice hook too.
+
+**Output**, one line, exit 0:
+
+| Line | Meaning |
+|---|---|
+| `ok <program> <file> <from>` | the hook is there, and no other voice hook |
+| `missing <program> <file> <from>` | no voice hook |
+| `old <program> <file> <from>` | a voice hook, but not this one |
+| `no-config <program> <dir> <from>` | the folder does not exist: the program is not set up there; nothing is made |
+| `no-hooks <program>` / `no-agent` | nothing to do |
+| `fixed <program> <file> <backup or ->` / `removed …` | `--fix` / `--remove` changed the file |
+| `unchanged <program> <file>` | `--fix` / `--remove` found it already right |
+
+`<from>` is `env`, `default` or `given`. `--check` is the default and changes nothing; `--diff` prints what `--fix` would
+change as a unified diff and changes nothing. `--fix` and `--remove` change only voice hooks: every other setting and
+hook stays, in its order. The old file is copied beside itself first (`<file>.bak-herdr-voice-<time>`, its mode kept),
+and the new one is moved into place. A file that is not a JSON object is left alone (exit 3). Codex asks the person to
+trust a new or changed hook before it runs it. Exit: 0 done, 2 wrong use, 3 could not do it (no `python3`, herdr-core
+did not answer, a file it cannot read or write).
 
 ## Limits
 

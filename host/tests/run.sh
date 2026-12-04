@@ -10,7 +10,7 @@ HOST=$(cd "$HERE/.." && pwd -P)
 case "${HERDR_VOICE_DIR:-}:$HERE:$HOST" in
   *"/.local/share/herdr-voice"*) echo "refusing to run: a path here is inside a live herdr-voice installation" >&2; exit 1;;
 esac
-for f in say hear install instruction; do
+for f in say hear hooks install instruction; do
   [ -f "$HOST/$f" ] || { echo "missing $HOST/$f" >&2; exit 1; }
 done
 unset HERDR_VOICE_DIR HC_TERMINAL_ID HERDR_VOICE_PAUSE

@@ -23,7 +23,7 @@ run_install "$OKT" >/dev/null; check "letters digits . _ - + ~ / are fine" "0" "
 echo "installing into a new directory"
 T="$CASE_DIR/new_dir/inner"
 run_install "$T" >/dev/null; check "status" "0" "$?"
-for f in say hear instruction programs/claude-code programs/codex programs/opencode; do
+for f in say hear hooks instruction programs/claude-code programs/codex programs/opencode; do
   [ -f "$T/$f" ] && ok || bad "$f exists"
 done
 check "say is the source" "" "$(cmp "$HOST/say" "$T/say" 2>&1)"
@@ -34,6 +34,8 @@ for p in claude-code codex opencode; do check "$p is the source" "" "$(cmp "$HOS
 check "target mode" "700" "$(mode "$T")"
 check "say mode" "700" "$(mode "$T/say")"
 check "hear mode" "700" "$(mode "$T/hear")"
+check "hooks mode" "700" "$(mode "$T/hooks")"
+check "hooks is the source" "" "$(cmp "$HOST/hooks" "$T/hooks" 2>&1)"
 check "programs dir mode" "700" "$(mode "$T/programs")"
 check "no leftovers" "0" "$(find "$T" -name '*.new.*' | wc -l | tr -d ' ')"
 [ ! -e "$T/config" ] && [ ! -e "$T/threads" ] && [ ! -e "$T/files" ] && ok || bad "config, threads and files are not created"

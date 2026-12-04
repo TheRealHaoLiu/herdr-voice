@@ -45,11 +45,11 @@ kit="$stage/Contents/Resources/server-kit"
 mkdir -p "$kit/server/bin" "$kit/host" "$kit/programs" "$kit/bin"
 for f in server.ts core.ts rules.ts speech.ts index.html config.example.json; do cp "$repo/server/$f" "$kit/server/$f"; done
 cp "$repo/server/bin/herdr-voice-server" "$repo/server/bin/setup" "$kit/server/bin/"
-for f in say hear instruction; do cp "$repo/host/$f" "$kit/host/$f"; done
+for f in say hear hooks instruction; do cp "$repo/host/$f" "$kit/host/$f"; done
 for f in "$repo/programs"/*; do
   if [ -f "$f" ] && [ "$(basename "$f")" != README.md ]; then cp "$f" "$kit/programs/"; fi
 done
-chmod 755 "$kit/server/bin/herdr-voice-server" "$kit/server/bin/setup" "$kit/host/say" "$kit/host/hear"
+chmod 755 "$kit/server/bin/herdr-voice-server" "$kit/server/bin/setup" "$kit/host/say" "$kit/host/hear" "$kit/host/hooks"
 bun_found=$(command -v bun 2>/dev/null || true)
 if [ -n "$bun_found" ] && [ -x "$bun_found" ]; then
   cp -L "$bun_found" "$kit/bin/bun"

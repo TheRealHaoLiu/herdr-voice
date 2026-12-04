@@ -109,6 +109,7 @@ export function installedFiles(repo: string): { path: string; data: string; mode
   const out = [
     { path: "say", data: readFileSync(`${repo}/host/say`, "utf8"), mode: "700" },
     { path: "hear", data: readFileSync(`${repo}/host/hear`, "utf8"), mode: "700" },
+    { path: "hooks", data: readFileSync(`${repo}/host/hooks`, "utf8"), mode: "700" },
     { path: "instruction", data: readFileSync(`${repo}/host/instruction`, "utf8"), mode: "600" },
   ];
   for (const n of readdirSync(`${repo}/programs`).sort()) {

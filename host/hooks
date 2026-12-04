@@ -1,0 +1,211 @@
+#!/bin/sh
+# hooks: checks, puts in place or takes out the hook that tells hear an agent's program no longer
+# has the standing instruction (a new session, /clear, a compaction): say --forgot.
+#
+#   hooks --terminal <id> [--check | --diff | --fix | --remove]
+#   hooks --program <name> --config <dir> [--check | --diff | --fix | --remove]
+#
+# With --terminal, the program is the one herdr-core names for that terminal (its status app), and
+# the configuration folder is the one that program reads: the variable the program's description
+# names (configenv), read from the environment of the program's own process, else its default
+# (configdir). With --program and --config both are given.
+# What a program needs is in its description under programs/: hookfile, configenv, configdir.
+# The hook is the same for every program that has one: in <hookfile>, under hooks.SessionStart, a
+# group with the matcher ^(startup|clear|compact)$ that runs this folder's say --forgot. A resumed
+# or forked session keeps its conversation, so it is left out.
+#
+# --check (the default) prints one line and changes nothing:
+#   ok <program> <file> <from>        the hook is there as it should be
+#   missing <program> <file> <from>   no voice hook
+#   old <program> <file> <from>       a voice hook, but not this one (an older form, another place)
+#   no-config <program> <dir> <from>  the folder does not exist: the program is not set up there
+#   no-hooks <program>                the program's description has no hook (nothing to do)
+#   no-agent                          the terminal runs no program herdr-core knows
+# <from> says how the folder was found: env (the process's environment), default (the variable is
+# not set, or the environment could not be read), given (--config).
+# --diff prints what --fix would change, as a unified diff, and changes nothing.
+# --fix puts the hook in place, takes out every other voice hook in the file, leaves everything
+# else as it was, and copies the file beside itself first (<file>.bak-herdr-voice-<time>). It
+# prints "fixed <program> <file> <backup or ->", or "unchanged <program> <file>" when the file was
+# already right. --remove takes every voice hook out the same way: "removed …" or "unchanged …".
+# Codex asks the person to trust a new or changed hook before it runs it.
+# Needs python3 to read and write the JSON. Without it: "no-python", exit 3.
+# Data directory: $HERDR_VOICE_DIR if set, otherwise the directory this script lives in.
+# Exit status: 0 done (whatever the line says), 2 wrong use, 3 could not do it.
+
+umask 077
+PROG=hooks
+DATA="${HERDR_VOICE_DIR:-$(cd "$(dirname "$0")" && pwd -P)}"
+fail() { echo "$PROG: $1" >&2; exit 3; }
+usage() {
+  cat >&2 <<'USAGE'
+usage: hooks --terminal <id> [--check | --diff | --fix | --remove]
+       hooks --program <name> --config <dir> [--check | --diff | --fix | --remove]
+USAGE
+  exit 2
+}
+
+T=; P=; CONF=; ACT=check
+while [ $# -gt 0 ]; do
+  case $1 in
+    --terminal) [ $# -ge 2 ] || usage; T=$2; shift 2;;
+    --program)  [ $# -ge 2 ] || usage; P=$2; shift 2;;
+    --config)   [ $# -ge 2 ] || usage; CONF=$2; shift 2;;
+    --check) ACT=check; shift;;
+    --diff) ACT=diff; shift;;
+    --fix) ACT=fix; shift;;
+    --remove) ACT=remove; shift;;
+    -h|--help) usage;;
+    *) usage;;
+  esac
+done
+if [ -n "$T" ]; then
+  [ -z "$P" ] && [ -z "$CONF" ] || usage
+  case $T in ''|*[!A-Za-z0-9._-]*|.*) echo "$PROG: odd terminal id '$T'" >&2; exit 2;; esac
+else
+  [ -n "$P" ] && [ -n "$CONF" ] || usage
+fi
+command -v python3 >/dev/null 2>&1 || { echo "no-python"; exit 3; }
+
+# the program and the process id in front, from herdr-core
+PID=
+if [ -n "$T" ]; then
+  raw=$(hc get --json "$T" 2>/dev/null) || fail "cannot read the status of $T"
+  got=$(printf '%s' "$raw" | python3 -c '
+import json, sys
+try: d = json.load(sys.stdin)
+except Exception: sys.exit(0)
+st = d.get("status") if isinstance(d.get("status"), dict) else {}
+fg = d.get("foreground") if isinstance(d.get("foreground"), dict) else {}
+app = st.get("app") if isinstance(st.get("app"), str) else ""
+pid = fg.get("pid") if isinstance(fg.get("pid"), int) else ""
+print(app); print(pid)') || fail "cannot read the status of $T"
+  P=$(printf '%s\n' "$got" | sed -n 1p)
+  PID=$(printf '%s\n' "$got" | sed -n 2p)
+fi
+case $P in ''|*[!A-Za-z0-9._-]*|.*) echo "no-agent"; exit 0;; esac
+
+# the program's description
+PFILE=$DATA/programs/$P
+[ -r "$PFILE" ] || { echo "no-hooks $P"; exit 0; }
+key() { sed -n "s/^$1=//p" "$PFILE" | tail -n 1 | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+HOOKFILE=$(key hookfile); CENV=$(key configenv); CDIR=$(key configdir)
+case $HOOKFILE in ''|*/*|.*) echo "no-hooks $P"; exit 0;; esac
+
+# the configuration folder
+FROM=given
+if [ -z "$CONF" ]; then
+  FROM=default; val=
+  case $CENV in ''|*[!A-Za-z0-9_]*) CENV=;; esac
+  case $PID in ''|*[!0-9]*) PID=;; esac
+  if [ -n "$CENV" ] && [ -n "$PID" ]; then
+    if [ -r "/proc/$PID/environ" ]; then
+      val=$(tr '\0' '\n' < "/proc/$PID/environ" 2>/dev/null | sed -n "s/^$CENV=//p" | head -n 1)
+    else
+      # macOS: the environment follows the arguments, space-separated; a value with a space is cut there
+      val=$(ps -E -ww -o command= -p "$PID" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$CENV=//p" | tail -n 1)
+    fi
+  fi
+  if [ -n "$val" ]; then CONF=$val; FROM=env
+  else
+    case $CDIR in '') echo "no-hooks $P"; exit 0;; esac
+    CONF=$CDIR
+  fi
+fi
+case $CONF in "~") CONF=$HOME;; "~/"*) CONF="$HOME/${CONF#"~/"}";; esac
+case $CONF in /*) ;; *) echo "$PROG: the configuration folder must be a full path: '$CONF'" >&2; exit 2;; esac
+[ -d "$CONF" ] || { echo "no-config $P $CONF $FROM"; exit 0; }
+FILE=$CONF/$HOOKFILE
+
+# the command the hook runs: this folder's say, by a path under ~ when it is in the home folder
+SAYP=$DATA/say
+if [ -n "${HOME:-}" ]; then
+  case $SAYP in "$HOME"/*) SAYP="~${SAYP#"$HOME"}";; esac
+fi
+CMD="[ -x $SAYP ] && $SAYP --forgot >/dev/null 2>&1; exit 0"
+
+ACT=$ACT FILE=$FILE CMD=$CMD PNAME=$P FROM=$FROM python3 - <<'PY'
+import difflib, json, os, sys, time
+act, path, cmd, prog, frm = (os.environ[k] for k in ("ACT", "FILE", "CMD", "PNAME", "FROM"))
+MATCHER = "^(startup|clear|compact)$"
+
+def voice(h):
+    c = h.get("command") if isinstance(h, dict) else None
+    return isinstance(c, str) and "say --forgot" in c
+
+try:
+    with open(path, encoding="utf-8") as f: old = f.read()
+except FileNotFoundError:
+    old = None
+except OSError as e:
+    print(f"hooks: cannot read {path}: {e.strerror}", file=sys.stderr); sys.exit(3)
+try:
+    doc = json.loads(old) if old and old.strip() else {}
+except ValueError:
+    print(f"hooks: {path} is not JSON; not touched", file=sys.stderr); sys.exit(3)
+if not isinstance(doc, dict):
+    print(f"hooks: {path} is not a JSON object; not touched", file=sys.stderr); sys.exit(3)
+hooks = doc.get("hooks")
+if hooks is not None and not isinstance(hooks, dict):
+    print(f"hooks: {path}: \"hooks\" is not an object; not touched", file=sys.stderr); sys.exit(3)
+
+def ours(g):
+    return (isinstance(g, dict) and g.get("matcher") == MATCHER and isinstance(g.get("hooks"), list)
+            and len(g["hooks"]) == 1 and isinstance(g["hooks"][0], dict)
+            and g["hooks"][0].get("type") == "command" and g["hooks"][0].get("command") == cmd)
+
+# every voice hook in the file, and whether the one that should be there is
+found = right = 0
+for ev, groups in (hooks or {}).items():
+    if not isinstance(groups, list): continue
+    for g in groups:
+        if not isinstance(g, dict) or not isinstance(g.get("hooks"), list): continue
+        n = sum(1 for h in g["hooks"] if voice(h)); found += n
+        if ev == "SessionStart" and ours(g): right += 1
+state = "ok" if found == 1 and right == 1 else ("old" if found else "missing")
+if act == "check":
+    print(f"{state} {prog} {path} {frm}"); sys.exit(0)
+
+# the file without any voice hook; groups and events left empty go too
+new = json.loads(json.dumps(doc))
+nh = new.get("hooks") or {}
+for ev in list(nh):
+    groups = nh[ev]
+    if not isinstance(groups, list): continue
+    keep = []
+    for g in groups:
+        if isinstance(g, dict) and isinstance(g.get("hooks"), list) and any(voice(h) for h in g["hooks"]):
+            g = dict(g, hooks=[h for h in g["hooks"] if not voice(h)])
+            if not g["hooks"]: continue
+        keep.append(g)
+    if keep: nh[ev] = keep
+    else: del nh[ev]
+if act in ("fix", "diff"):
+    nh.setdefault("SessionStart", []).append({"matcher": MATCHER, "hooks": [{"type": "command", "command": cmd}]})
+if nh: new["hooks"] = nh
+else: new.pop("hooks", None)
+
+done = (act in ("fix", "diff") and state == "ok") or (act == "remove" and not found)
+text = json.dumps(new, indent=2, ensure_ascii=False) + "\n"
+if act == "diff":
+    if done: sys.exit(0)
+    sys.stdout.writelines(difflib.unified_diff((old or "").splitlines(True), text.splitlines(True), path, path + " (after)"))
+    sys.exit(0)
+word = "fixed" if act == "fix" else "removed"
+if done:
+    print(f"unchanged {prog} {path}"); sys.exit(0)
+backup = "-"
+try:
+    mode = os.stat(path).st_mode & 0o777 if old is not None else 0o600
+    if old is not None:
+        backup = f"{path}.bak-herdr-voice-{time.strftime('%Y%m%d-%H%M%S')}"
+        with open(backup, "x", encoding="utf-8") as f: f.write(old)
+        os.chmod(backup, mode)
+    tmp = f"{path}.herdr-voice.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f: f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+except OSError as e:
+    print(f"hooks: cannot write {path}: {e.strerror}", file=sys.stderr); sys.exit(3)
+print(f"{word} {prog} {path} {backup}")
+PY

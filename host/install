@@ -1,10 +1,10 @@
 #!/bin/sh
-# install: copies say, hear, instruction and programs/ into a target directory.
+# install: copies say, hear, hooks, instruction and programs/ into a target directory.
 #
 #   install <target-dir>
 #
-# The target is required (there is no default). It is created with mode 700. say and hear get
-# mode 700. config, threads/ and files/ are left alone when they exist. Running it twice is harmless.
+# The target is required (there is no default). It is created with mode 700. say, hear and hooks
+# get mode 700. config, threads/ and files/ are left alone when they exist. Running it twice is harmless.
 # The installed directory is self-contained: say and hear use the directory they live in as their
 # data directory unless HERDR_VOICE_DIR is set.
 
@@ -16,7 +16,7 @@ TARGET=$1
   || { echo "install: the target path may hold only letters, digits and . _ - / + ~ (no spaces): '$TARGET'" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd -P) || exit 3
 SRC_PROGRAMS=$HERE/../programs
-for f in say hear instruction; do
+for f in say hear hooks instruction; do
   [ -f "$HERE/$f" ] || { echo "install: missing $HERE/$f" >&2; exit 3; }
 done
 [ -d "$SRC_PROGRAMS" ] || { echo "install: missing $SRC_PROGRAMS" >&2; exit 3; }
@@ -33,6 +33,7 @@ put() {
 }
 put "$HERE/say" "$TARGET/say" 700
 put "$HERE/hear" "$TARGET/hear" 700
+put "$HERE/hooks" "$TARGET/hooks" 700
 put "$HERE/instruction" "$TARGET/instruction" 600
 for f in "$SRC_PROGRAMS"/*; do
   [ -f "$f" ] || continue

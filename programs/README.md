@@ -20,6 +20,9 @@ Values that are key sequences are space-separated key names as `hc keys` takes t
 | `deny` | keys that answer a permission prompt with Deny | a message is not sent while a permission waits, and `--answer deny` is refused |
 | `now` | keys that make the program take a waiting message at once | `--now` is refused |
 | `slash` | how a slash command is entered; `keys` means typed key by key, then enter | typed slash commands are refused |
+| `hookfile` | the settings file, in the program's configuration folder, that holds its hooks (`host/hooks`) | the program has no hook |
+| `configenv` | the variable that names the configuration folder, read from the program's own process | the default folder |
+| `configdir` | the configuration folder when the variable is not set (`~` is the home folder) | without the variable, no hook |
 
 A program with no file is not supported: nothing is pressed for it.
 

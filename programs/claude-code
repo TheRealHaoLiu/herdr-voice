@@ -40,6 +40,12 @@ slash=keys
 # the marker was gone about 6 seconds after the command was entered, and the program wrote no
 # reply. Not tried yet: the SessionStart hook.
 
+# The hook, as host/hooks puts it in place: the file in the configuration folder, the variable
+# that names the folder (read from the program's own process), and the folder when it is not set.
+hookfile=settings.json
+configenv=CLAUDE_CONFIG_DIR
+configdir=~/.claude
+
 # Stopping a turn is hc interrupt, as for every program (see programs/README.md).
 # One press is not always enough: with vim-style input the first press only leaves insert mode.
 
