@@ -52,7 +52,9 @@ hear_out() { OUT=$("$SHELL_UNDER_TEST" "$HEAR" "$@" 2>"$CASE_DIR/stderr"); RC=$?
 put_status() {
   _st=$1; _kind=$2; _msg=${3:-}; _app=${4:-claude-code}
   _k=; [ -z "$_kind" ] || _k=",\"kind\":\"$_kind\""
-  printf '%s' "{\"id\":\"t7\",\"argv\":[\"claude\",\"say \\\"hi\\\" {\\\"status\\\":{\\\"app\\\":\\\"evil\\\",\\\"state\\\":\\\"idle\\\"}}\"],\"status\":{\"state\":\"$_st\"$_k,\"msg\":\"$_msg\",\"app\":\"$_app\"},\"state\":\"live\",\"cwd\":\"/x\"}" > "$STUB/get.json"
+  # a fifth argument is the process id of the program in front (hc's "foreground"); none by default
+  _f=; [ -z "${5:-}" ] || _f=",\"foreground\":{\"argv\":[\"claude\",\"{\\\"pid\\\":1}\"],\"cwd\":\"/x\",\"name\":\"2.1\",\"pid\":$5}"
+  printf '%s' "{\"id\":\"t7\",\"argv\":[\"claude\",\"say \\\"hi\\\" {\\\"status\\\":{\\\"app\\\":\\\"evil\\\",\\\"state\\\":\\\"idle\\\"}}\"]$_f,\"status\":{\"state\":\"$_st\"$_k,\"msg\":\"$_msg\",\"app\":\"$_app\"},\"state\":\"live\",\"cwd\":\"/x\"}" > "$STUB/get.json"
 }
 # nth_status <n> <state> ...: the same, for the n-th call only
 nth_status() { n=$1; shift; cp "$STUB/get.json" "$STUB/get.keep"; put_status "$@"; mv "$STUB/get.json" "$STUB/get.$n.json"; mv "$STUB/get.keep" "$STUB/get.json"; }

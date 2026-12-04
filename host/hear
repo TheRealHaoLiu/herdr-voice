@@ -270,15 +270,22 @@ status_read() {
         }
         if (c == "}" || c == "]") { if (depth == 2) ins = 0; depth--; i++; continue }
         if (depth == 1 && key[1] == "status" && !done && c != " " && c != ",") { done = 1 }
+        # the program in front: its process id tells one run of it from the next
+        if (depth == 2 && key[1] == "foreground" && key[2] == "pid" && fpid == "" && c ~ /[0-9]/) {
+          j = i
+          while (j <= n && substr(s, j, 1) ~ /[0-9]/) j++
+          fpid = substr(s, i, j - i); i = j; continue
+        }
         i++
       }
-      print sk; print app; print state; print kind; print msg
+      print sk; print app; print state; print kind; print fpid; print msg
     }')
   SK=$(printf '%s\n' "$parsed" | sed -n 1p)
   APP=$(printf '%s\n' "$parsed" | sed -n 2p)
   STATE=$(printf '%s\n' "$parsed" | sed -n 3p)
   KIND=$(printf '%s\n' "$parsed" | sed -n 4p)
-  MSG=$(printf '%s\n' "$parsed" | sed -n '5,$p')
+  FPID=$(printf '%s\n' "$parsed" | sed -n 5p)
+  MSG=$(printf '%s\n' "$parsed" | sed -n '6,$p')
   [ "$SK" = obj ] && [ -n "$APP" ] || { SK=none; APP=; }
 }
 
@@ -489,6 +496,11 @@ if [ -n "${HOME:-}" ]; then
 fi
 INSTR=$(head -n 1 "$DATA/instruction" | sed -e "s|{say}|$(esc "$SAYP")|g" -e "s|{yes}|$(esc "$YES")|g")
 VER=$(printf '%s' "$INSTR" | cksum | awk '{print $1 "-" $2}')
+# The marker says which instruction this thread has had, and in which run of its program: a program started
+# again in the same terminal (a new session) has none of it, though nothing told hear so. Without a process id
+# from hc the version alone decides, as before.
+PRIMED=$VER
+case $FPID in ''|*[!0-9]*) ;; *) PRIMED="$VER pid=$FPID";; esac
 
 # the tag, with its notes in the order typed, interrupted, unheard
 parts=
@@ -505,14 +517,14 @@ if [ -n "$parts" ]; then MSG="[voice; $parts]"; else MSG="[voice]"; fi
 [ -z "$IMAGE" ] || MSG="$MSG [image: $IMAGE]"
 MSG="$MSG $WORDS"
 WITH=0
-if [ "$(cat "$marker" 2>/dev/null)" != "$VER" ]; then MSG="$MSG  $INSTR"; WITH=1; fi
+if [ "$(cat "$marker" 2>/dev/null)" != "$PRIMED" ]; then MSG="$MSG  $INSTR"; WITH=1; fi
 
 r=$(hc send --json "$T" "$MSG" 2>&1) || fail "could not send to $T: $(printf '%s' "$r" | head -n 1 | cutc 200)"
 # recorded only once it is sent, so a message that failed and is tried again is not there twice
 record_me "$WORDS"
 if [ $WITH = 1 ]; then
   mkdir -p "$DATA/threads" 2>/dev/null
-  printf '%s\n' "$VER" > "$marker.$$" && mv "$marker.$$" "$marker" || echo "$PROG: warning: could not mark the instruction as sent" >&2
+  printf '%s\n' "$PRIMED" > "$marker.$$" && mv "$marker.$$" "$marker" || echo "$PROG: warning: could not mark the instruction as sent" >&2
 fi
 tok=sent
 [ $DENIED = 1 ] && tok=denied-sent

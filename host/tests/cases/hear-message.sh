@@ -66,6 +66,33 @@ hear_out --terminal t7 "hi"
 want=$(printf '%s' "$(expected_instruction "$HERDR_VOICE_DIR/say" "Oscar Kilo")" | cksum | awk '{print $1 "-" $2}')
 check "marker holds the version" "$want" "$(cat "$HERDR_VOICE_DIR/threads/t7.primed")"
 
+echo "a new run of the program in the terminal (a new session) gets the instruction again"
+fresh_hear; put_status idle "" "" claude-code 4100
+want=$(printf '%s' "$(expected_instruction "$HERDR_VOICE_DIR/say" "Oscar Kilo")" | cksum | awk '{print $1 "-" $2}')
+hear_out --terminal t7 "first run"
+check "first run output" "sent instruction" "$OUT"
+check "marker holds the version and the run" "$want pid=4100" "$(cat "$HERDR_VOICE_DIR/threads/t7.primed")"
+hear_out --terminal t7 "same run"
+check "same run: not again" "--json|t7|[voice] same run" "$(callargs send 2)"
+put_status idle "" "" claude-code 5200
+hear_out --terminal t7 "restarted"
+check "restarted output" "sent instruction" "$OUT"
+case $(callarg send 3 3) in *"(Standing instruction"*) ok;; *) bad "a new run carries the instruction";; esac
+hear_out --terminal t7 "restarted again"
+check "then once only" "--json|t7|[voice] restarted again" "$(callargs send 4)"
+echo "a marker from before runs were told apart is replaced once"
+printf '%s\n' "$want" > "$HERDR_VOICE_DIR/threads/t7.primed"
+hear_out --terminal t7 "old marker"
+check "old marker output" "sent instruction" "$OUT"
+check "marker now holds the run" "$want pid=5200" "$(cat "$HERDR_VOICE_DIR/threads/t7.primed")"
+echo "without a process id from hc the version alone decides"
+put_status idle
+hear_out --terminal t7 "no pid"
+check "no pid: sent again once" "sent instruction" "$OUT"
+hear_out --terminal t7 "no pid again"
+check "no pid: then not again" "sent" "$OUT"
+check "marker holds the version alone" "$want" "$(cat "$HERDR_VOICE_DIR/threads/t7.primed")"
+
 echo "a failed send does not write the marker"
 fresh_hear; put_status idle; echo 1 > "$STUB/send.rc"
 hear_out --terminal t7 "will fail"

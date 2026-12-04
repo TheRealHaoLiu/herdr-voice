@@ -23,7 +23,7 @@ directory the script itself lives in. An installed copy is therefore self-contai
 | `programs/<key>` | one description per agent program (see `../programs/README.md`) |
 | `config` | settings, one `KEY=value` per line |
 | `threads/<terminal>.tsv` | the record of one thread |
-| `threads/<terminal>.primed` | the version of the standing instruction that thread has had |
+| `threads/<terminal>.primed` | the version of the standing instruction that thread has had, and the process id of the program run that had it |
 | `files/<terminal>/` | files agents attached with `--show` |
 
 `install <target-dir>` needs the target (there is no default), creates it with mode 700, copies
@@ -106,8 +106,10 @@ tidied.
 **The message.** `[voice; <notes>] [image: <path>] <words>`. Notes, in this order: `typed`,
 `interrupted after: "…<words>"`, `N spoken lines not heard` (`1 spoken line not heard`). Without
 notes the tag is `[voice]`. The first message to a thread, and the first after the instruction's
-wording or the `YES` phrase changed, or after a slash command, ends with two spaces and the
-standing instruction. The person's words (tidied, no tag) are written to the record through
+wording or the `YES` phrase changed, after a slash command, or after the agent's program was
+started again in the terminal (a new session: its process id, hc's `foreground.pid`, is not the one
+the marker holds), ends with two spaces and the standing instruction. Without a process id from hc
+the version alone decides. The person's words (tidied, no tag) are written to the record through
 `say --me`, so there is one writer of the record.
 
 **Slash commands.** With `--typed`, words that match `/name` or `/name arguments` (letters,
