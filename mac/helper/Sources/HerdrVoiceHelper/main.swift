@@ -129,7 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             herdrNotRunning: self.client.herdrNotRunning,
                             server: ServerMenuLine(on: ServerSwitchSetting.isOn(self.defaults),
                                                    status: ServerWords.short(self.serverPhase, self.serverSettings)),
-                            hook: self.upkeep?.findings.first?.menuLine)
+                            hook: self.upkeep?.finding(preferring: self.client.focusedAgent?.address)?.menuLine,
+                            hookStatus: self.upkeep?.statusLine(for: self.client.focusedAgent?.address))
         }
         menu.onAction = { [unowned self] action in
             switch action {
@@ -281,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Fix the Voice Hook… was picked: show what would change in the program's settings, and change it only on Apply.
     private func fixHook() {
-        guard let upkeep, let f = upkeep.findings.first else { return }
+        guard let upkeep, let f = upkeep.finding(preferring: client.focusedAgent?.address) else { return }
         events?.write("menu: fix the voice hook of \(f.address)")
         Task { [weak self] in
             let diff: String

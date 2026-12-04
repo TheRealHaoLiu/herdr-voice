@@ -727,6 +727,9 @@ helper looks after that agent's machine and program in the background; nothing w
   what would change (`hooks --diff`) and Apply (Return) or Not Now. Apply runs `hooks --fix`, which copies the file
   beside itself first; the helper says the outcome as a notice. Not Now puts that one off for as long as the helper
   runs and the file stays as it is. Nothing is written to a program's settings without Apply.
+- Otherwise the menu has a status line for the hook of the agent in focus (else of the one looked at last), from its
+  last look: "Voice hook of t13x: in place in ~/.codex-work/hooks.json (Codex)", "missing in …", "none for opencode".
+  There is none before the first look.
 
 The event log has a line for each look (`upkeep: …`).
 

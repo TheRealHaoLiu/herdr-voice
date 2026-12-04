@@ -59,6 +59,27 @@ public struct HookFinding: Equatable, Sendable {
         return path
     }
 
+    /// The status line for what `hooks --check` printed: "Voice hook of t13x: in place in ~/.codex-work/hooks.json (Codex)".
+    public static func statusWords(_ line: String, address: TerminalAddress) -> String {
+        let w = line.split(separator: " ").map(String.init)
+        let who = "Voice hook of \(address)"
+        guard let state = w.first else { return "\(who): not known" }
+        if state == "ok" || state == "missing" || state == "old", w.count >= 4 {
+            let file = short(w[2..<(w.count - 1)].joined(separator: " ")), prog = programName(w[1])
+            switch state {
+            case "ok": return "\(who): in place in \(file) (\(prog))"
+            case "old": return "\(who): out of date in \(file) (\(prog))"
+            default: return "\(who): missing in \(file) (\(prog))"
+            }
+        }
+        switch state {
+        case "no-config": return "\(who): \(w.count > 1 ? programName(w[1]) : "its program") has no settings folder"
+        case "no-hooks": return "\(who): none for \(w.count > 1 ? programName(w[1]) : "its program")"
+        case "no-agent": return "\(who): no agent there"
+        default: return "\(who): not known"
+        }
+    }
+
     /// Reads the line `hooks --check` prints; nil unless it is `missing` or `old`.
     public static func parse(_ line: String, address: TerminalAddress) -> HookFinding? {
         let w = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,6 +119,8 @@ public final class HostUpkeep: @unchecked Sendable {
         var checked: [String: Date] = [:]         // address -> last time its hook was looked at
         var running: Set<String> = []             // addresses being looked at now
         var findings: [String: HookFinding] = [:] // address -> what needs the person
+        var results: [String: String] = [:]       // address -> the last line hooks printed for it
+        var last: String?                         // the address looked at last
         var dismissed: Set<String> = []           // "<address> <file> <state>" the person put off
     }
 
@@ -113,6 +136,24 @@ public final class HostUpkeep: @unchecked Sendable {
     }
 
     static func key(_ f: HookFinding) -> String { "\(f.address) \(f.file) \(f.state)" }
+
+    /// The finding for that terminal when there is one (and it is not put off), else the first one.
+    public func finding(preferring address: TerminalAddress?) -> HookFinding? {
+        let all = findings
+        return all.first { $0.address == address } ?? all.first
+    }
+
+    /// The menu's status line for that terminal's hook, as last looked at (else for the terminal looked at last); nil
+    /// before any look. A hook that needs the person is `HookFinding.menuLine` instead.
+    public func statusLine(for address: TerminalAddress?) -> String? {
+        let (line, key) = state.with { s -> (String?, String?) in
+            if let a = address?.description, let l = s.results[a] { return (l, a) }
+            if let a = s.last { return (s.results[a], a) }
+            return (nil, nil)
+        }
+        guard let line, let key, let address = TerminalAddress(key) else { return nil }
+        return HookFinding.statusWords(line, address: address)
+    }
 
     /// The person started talking to the agent at `address`: look at its machine and its hook in the background, when due.
     public func talkedTo(_ address: TerminalAddress) {
@@ -149,7 +190,7 @@ public final class HostUpkeep: @unchecked Sendable {
                 guard r.ok else {
                     log("upkeep: hooks for \(a) ended with status \(r.code.map(String.init) ?? "none") \(line)"); return
                 }
-                state.with { $0.checked[a] = t }
+                state.with { $0.checked[a] = t; $0.results[a] = line; $0.last = a }
                 log("upkeep: hook of \(a): \(line)")
                 let found = HookFinding.parse(line, address: address)
                 let changed = state.with { s -> Bool in
@@ -157,7 +198,8 @@ public final class HostUpkeep: @unchecked Sendable {
                     if let found { s.findings[a] = found } else { s.findings[a] = nil }
                     return before != found
                 }
-                if changed { notify() }
+                _ = changed
+                notify()
             } catch { log("upkeep: could not check the hook of \(a): \(error)") }
         }
     }
@@ -173,7 +215,10 @@ public final class HostUpkeep: @unchecked Sendable {
         let r = try await hooks(f, "--fix")
         let line = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
         log("upkeep: fix \(f.address) \(f.file): \(line)")
-        _ = state.with { s in s.findings.removeValue(forKey: f.address.description); s.checked[f.address.description] = nil }
+        _ = state.with { s in
+            s.findings.removeValue(forKey: f.address.description); s.checked[f.address.description] = nil
+            if line.hasPrefix("fixed ") || line.hasPrefix("unchanged ") { s.results[f.address.description] = "ok \(f.program) \(f.file) \(f.from)" }
+        }
         notify()
         return line
     }

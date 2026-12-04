@@ -134,6 +134,33 @@ final class HostUpkeepTests: XCTestCase {
         XCTAssertEqual(remote.menuLine, "Voice hook missing on gaming01: ~/.codex/hooks.json (Codex)")
     }
 
+    func testTheStatusLine() async throws {
+        let bed = try TestBed()
+        try bed.status("idle")
+        let up = try make(bed)
+        XCTAssertNil(up.statusLine(for: t7()), "nothing before a look")
+        try FileManager.default.createDirectory(at: bed.home.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        await up.look(t7())
+        XCTAssertTrue(up.statusLine(for: t7())?.hasPrefix("Voice hook of t7: missing in ") ?? false, up.statusLine(for: t7()) ?? "nil")
+        try await up.fix(try XCTUnwrap(up.findings.first))
+        XCTAssertTrue(up.statusLine(for: t7())?.hasPrefix("Voice hook of t7: in place in ") ?? false)
+        XCTAssertTrue(up.statusLine(for: t7())?.hasSuffix("settings.json (Claude Code)") ?? false)
+        XCTAssertEqual(up.statusLine(for: TerminalAddress(machine: nil, terminal: "t9")!), up.statusLine(for: t7()),
+                       "a terminal not looked at yet shows the last one looked at")
+        let a = t7()
+        XCTAssertEqual(HookFinding.statusWords("ok codex /Users/x/.codex-work/hooks.json env", address: a),
+                       "Voice hook of t7: in place in ~/.codex-work/hooks.json (Codex)")
+        XCTAssertEqual(HookFinding.statusWords("no-hooks opencode", address: a), "Voice hook of t7: none for opencode")
+        XCTAssertEqual(HookFinding.statusWords("no-config claude-code /x/.claude default", address: a),
+                       "Voice hook of t7: Claude Code has no settings folder")
+        let items = PanelMenu.items(muted: false, pinned: false, key: TalkKeyChoice.presets[0], speechModel: "m", serverSpeech: "s",
+                                    notice: nil, hookStatus: "Voice hook of t7: in place")
+        XCTAssertTrue(items.contains(.info("Voice hook of t7: in place")))
+        let both = PanelMenu.items(muted: false, pinned: false, key: TalkKeyChoice.presets[0], speechModel: "m", serverSpeech: "s",
+                                   notice: nil, hook: "Voice hook missing: x", hookStatus: "Voice hook of t7: in place")
+        XCTAssertFalse(both.contains(.info("Voice hook of t7: in place")), "a hook that needs the person comes first")
+    }
+
     func testTheMenuShowsTheHookWithItsFixItem() {
         let items = PanelMenu.items(muted: false, pinned: false, key: TalkKeyChoice.presets[0], speechModel: "m", serverSpeech: "s",
                                     notice: nil, hook: "Voice hook missing: ~/.claude/settings.json (Claude Code)")
