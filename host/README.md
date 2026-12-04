@@ -64,8 +64,8 @@ and `DAYS`. The lock is a file that is complete when it appears (it holds the pi
 has it); a call that dies leaves a lock any later call breaks, one at a time. Output: nothing, except the words when `ECHO=1` (never for `--me`
 or `--heard`). Exit: 0 done, 2 wrong use, 3 could not do it.
 
-**`--forgot`** is run by a hook of the agent's own program when the program has compacted or
-cleared its context, and so may have lost the standing instruction. It removes the thread's
+**`--forgot`** is run by a hook of the agent's own program when a new session starts, or the
+program has cleared or compacted its context, and so may not have the standing instruction. It removes the thread's
 `.primed` marker and does nothing else: no line in the record, no output, nothing sent to the
 agent. The next message through `hear` then carries the instruction again. The thread is
 `$HC_TERMINAL_ID` (or `--terminal`); with neither it does nothing and exits 0, so the same hook is

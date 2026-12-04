@@ -11,6 +11,12 @@ deny=esc
 
 # slash: not tried, so absent. A client refuses typed slash commands for this program.
 
+# Losing the instruction: Codex (0.174) has hooks in ~/.codex/hooks.json, in the same form as
+# Claude Code's, and its SessionStart hook gives the same sources: startup, resume, clear,
+# compact, fork. The same hook as for claude-code (matchers startup, clear and compact) would
+# clear the marker; Codex asks the user to trust a new hook before it runs it. Not set up, not
+# tried.
+
 # Stopping a turn is hc interrupt, as for every program (see programs/README.md). Not tried.
 
 # The pending request: not given by herdr-core in a form that has been checked. The earlier
