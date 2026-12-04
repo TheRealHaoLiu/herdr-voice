@@ -42,6 +42,14 @@ under `~/Library/Caches/herdr-voice-build/` and stops them again:
 
     sh ios/tools/testbed/run-tests.sh
 
+The calls to a herdr-voice server (`Core/Sources/HerdrVoiceCore/VoiceServer.swift`, the client mode's side of the
+phone; it follows the Android app's `android/client/.../Server.kt` call for call) are tested against the real
+server of this repository, started beside the test bed by `android/tools/testbed-server.sh` (loopback only, port
+28443, a throwaway key and certificate under the bed's folder; it asks for approval of every pairing and the tests
+play the person who answers). `run-tests.sh` stops it with the bed. Only those tests:
+
+    sh ios/tools/testbed/run-tests.sh --filter VoiceServer
+
 ## To look into
 
 - **Transcription on the phone is noticeably worse than on the Android device** (reported 2 December 2026: about
