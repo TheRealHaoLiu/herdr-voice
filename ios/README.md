@@ -62,6 +62,11 @@ team and a bundle identifier of your own. Open `App/HerdrVoice.xcodeproj` and bu
       CODE_SIGNING_ALLOWED=NO build
     sh ios/tools/check-app.sh <the built HerdrVoice.app>
 
+For a tool that signs and installs the app by itself and keeps a free account's 7-day signing renewed (Sideloadly,
+SideStore), `sh ios/tools/ipa.sh` builds for a real device, runs the check and prints the path of
+`HerdrVoice-<commit>.ipa` in the cache folder. In the tool, keep the bundle identifier of `App/Local.xcconfig`: with
+another one the phone gets a second app without the first one's machines and keys.
+
 ## Test
 
 Logic tests, no network:
