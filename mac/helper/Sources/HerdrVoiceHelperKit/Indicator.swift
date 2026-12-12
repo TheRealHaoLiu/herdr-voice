@@ -81,7 +81,7 @@ public struct IndicatorState: Equatable, Sendable {
         /// The agent whose pane has the focus in the Herdr window; nil when no pane has it, the pane is not an agent, or
         /// Herdr is not running.
         public var focus: AgentLabel?
-        /// How many lines of the focused agent are unheard.
+        /// How many lines of the focused agent are unheard, the one of it being read here included (`linesLeft`).
         public var unheard: Int
         public var reading: Reading
         public var notice: String?
@@ -157,7 +157,7 @@ extension IndicatorState.Input {
         let reading: IndicatorState.Reading = c.readingThread == nil ? .nothing
             : c.readingThread == focused?.address.description ? .focusedAgent : .anotherAgent
         self.init(phase: c.phase, muted: c.muted, talkingTo: c.talkingTo, liveWords: c.liveWords, focus: focused?.label,
-                  unheard: focused.map { c.unheardCount($0.address) } ?? 0, reading: reading, notice: c.lastNotice,
+                  unheard: focused.map { c.linesLeft($0.address) } ?? 0, reading: reading, notice: c.lastNotice,
                   noticeAt: c.lastNoticeAt, noticeLasts: c.lastNoticeLasts, problems: problems, key: key)
     }
 }

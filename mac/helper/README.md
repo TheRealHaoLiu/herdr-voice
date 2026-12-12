@@ -79,7 +79,8 @@ from the built bundle against a sealed copy of the server (see "The speech worke
    about the reading: the agent being read finishes its line and its later lines are read; only the
    panel's title and count follow the click. The signals are: talking to an agent (above); a quick
    press in the pane of an agent that is not the speaking thread (rule 2); and a click on the
-   panel's count. On the last two the focused agent becomes the speaking thread (`open`) and its
+   panel's count while no line of the focused agent is read here (while one is, the click skips it;
+   see "The count"). On the last two the focused agent becomes the speaking thread (`open`) and its
    unheard lines are read, oldest first; the old thread's line stops and its waiting lines stay
    unheard (the line that was cut had been marked heard when it started, as every line is, so it is
    not read again; how far it was heard is kept for the next message to that agent, see "What an
@@ -139,8 +140,8 @@ ignored). It sits bottom right of the screen with the menu bar by default, is on
 including another app's full screen, never takes the keyboard focus and never makes the helper the
 active app. A drag moves it; its place is remembered, and it comes back onto a screen when the saved
 place is off every screen. With no screen at all it waits and is placed again when one comes back.
-A click on the count of unheard lines (below) moves the reading to the focused agent; any other plain
-click does nothing. A press becomes a drag only after the mouse has moved 3 points, so a click with a
+A click on the count of unheard lines (below) moves the reading to the focused agent, or skips the line of it being
+read; any other plain click does nothing. A press becomes a drag only after the mouse has moved 3 points, so a click with a
 shaky hand stays a click.
 
 **The menu** opens on a right click or a Control-click on the panel, as a context menu of the
@@ -200,9 +201,12 @@ fewer than a few letters would show; the session name is cut only when it does n
 form names the agent while recording and hearing (the agent talked to). Spoken announcements use the
 session name alone, without the named tab (`hc get`'s name, title, folder).
 
-**The count.** When the focused agent has unheard lines (`VoiceClient.unheardCount`), their number
-stands beside the title in a small blue button ("99+" above 99). One click on it is a signal (see rule
-4 above): this Mac becomes the device that speaks for the focused agent, which becomes the speaking
+**The count.** When the focused agent has unheard lines, their number stands beside the title in a small blue button
+("99+" above 99). The line of it being read here counts too (`VoiceClient.linesLeft`), though it was marked heard when
+it started: "3" is the line being read and two waiting. While that line is read, one click skips it, as a quick press
+in its pane does (rule 2): it is not read again, the next waiting line is read, the panel shows "Skipped" for two
+seconds and the count drops by one; on the last line the count is 1 and a click leaves nothing to read. Otherwise one
+click on it is a signal (see rule 4 above): this Mac becomes the device that speaks for the focused agent, which becomes the speaking
 thread, and its unheard lines are read. When it is the speaking thread already, its lines are read
 here from now on (they waited when another device spoke for it). With another device pinned, nothing
 moves and the panel shows "Pinned to <device>. Nothing moved." (a notice, never read aloud). The panel never activates, so the click neither makes the helper the active app nor takes the

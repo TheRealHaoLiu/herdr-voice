@@ -1,8 +1,8 @@
 // The floating indicator: a small panel that is always visible, also over another app's full-screen space, and shows what
 // the helper is doing. It is the helper's whole face: there is no menu-bar item and no Dock icon. It never takes the
 // keyboard focus and never makes the helper the active app. A drag moves it, a right click (or a Control-click) opens its
-// menu, a click on the count of unheard lines moves the reading to the focused agent, and any other plain click does
-// nothing. What it shows is `IndicatorState` (Kit); this file only draws it and keeps its place.
+// menu, a click on the count of unheard lines moves the reading to the focused agent (or skips the line of it being read),
+// and any other plain click does nothing. What it shows is `IndicatorState` (Kit); this file only draws it and keeps its place.
 import AppKit
 import HerdrVoiceHelperKit
 
@@ -275,7 +275,7 @@ final class Indicator {
         set { view.onMenu = newValue }
     }
 
-    /// A click on the count of the focused agent's unheard lines. The panel stays non-activating: the click neither makes
+    /// A click on the count of the focused agent's unheard lines (the one being read included). The panel stays non-activating: the click neither makes
     /// the helper the active app nor takes the keyboard focus.
     var onCount: () -> Void {
         get { view.onCount }

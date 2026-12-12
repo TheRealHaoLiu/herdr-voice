@@ -213,6 +213,15 @@ public final class VoiceClient {
         return UnheardCount.count(lines: records[key] ?? [], heard: notes[address.machine ?? ""]?.marks(address.terminal)?.heard)
     }
 
+    /// The panel's count for a thread: its unheard lines, and the line of it being read here (marked heard when it
+    /// started, so `unheardCount` leaves it out), so a click on the count can skip that line too.
+    public func linesLeft(_ address: TerminalAddress) -> Int {
+        let n = unheardCount(address)
+        guard let p = playing, p.thread == address.description,
+              let heard = notes[address.machine ?? ""]?.marks(address.terminal)?.heard, p.seq <= heard else { return n }
+        return n + 1
+    }
+
     /// Waits for the note and host writes started in the background (heard marks). For tests and for quitting.
     public func settle() async {
         while !background.isEmpty {
@@ -292,7 +301,7 @@ public final class VoiceClient {
     private var shownCount: (thread: String?, count: Int) = (nil, 0)
 
     private func countMayHaveChanged() {
-        let now = (focusedThread, focusedAgent.map { unheardCount($0.address) } ?? 0)
+        let now = (focusedThread, focusedAgent.map { linesLeft($0.address) } ?? 0)
         guard now != shownCount else { return }
         shownCount = now
         onChange?()
@@ -875,14 +884,22 @@ public final class VoiceClient {
         carryOn("after a press", .quick)
     }
 
-    /// A click on the panel's count: the focused agent becomes the speaking thread and its unheard lines are read. When it
-    /// is the speaking thread already, its lines are being read, or are read now if nothing would read them.
+    /// A click on the panel's count. While a line of the focused agent is read here, it skips that line, as a quick press
+    /// in its pane does: the line stays heard and reading goes on with the next one. Otherwise the focused agent becomes
+    /// the speaking thread and its unheard lines are read. When it is the speaking thread already, its lines are being
+    /// read, or are read now if nothing would read them.
     public func countClicked() {
         guard phase == .idle, let a = focusedAgent else {
             log("panel: count clicked, nothing to do (phase \(phase), focus \(Self.focusWords(focusNow)))")
             return
         }
         log("panel: count clicked for \(a.address)")
+        if let item = playing, item.thread == a.address.description {
+            stopVoice("skipped")
+            skip(item)
+            pump("count clicked")
+            return
+        }
         if let other = pinnedElsewhere(a.address) {
             showPinned(other, "the count of \(a.address) was clicked")
             return

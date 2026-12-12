@@ -150,11 +150,25 @@ final class SignalTests: XCTestCase {
         XCTAssertNil(rig.client.lastNotice)
         XCTAssertEqual(rig.client.unheardCount(t7), 1, "t7's waiting line stays unheard")
         XCTAssertEqual(panel(rig).symbol, "speaker.wave.2.fill", "now the focused agent is read")
-        XCTAssertEqual(panel(rig).count, 1, "one more of t9 waits")
-        // the count of the speaking thread itself: its lines are being read, so nothing changes
-        rig.client.countClicked()
-        XCTAssertEqual(rig.voice.spoken, ["First line.", "Other one."])
+        XCTAssertEqual(panel(rig).count, 2, "the line being read and the one more of t9 that waits")
         XCTAssertEqual(rig.voice.stops, 1, "only t7's line was stopped")
+    }
+
+    func testAClickOnTheCountWhileItsLineIsReadSkipsTheLine() async throws {
+        let rig = try await twoThreads()
+        XCTAssertEqual(panel(rig).count, 2, "t7's line being read and its second line")
+        rig.client.countClicked()
+        XCTAssertEqual(rig.voice.spoken, ["First line.", "Second line."], "skipped to the next line")
+        XCTAssertEqual(rig.voice.stops, 1)
+        XCTAssertEqual(rig.client.speakingThread, "t7")
+        XCTAssertEqual(rig.client.lastNotice, "Skipped")
+        XCTAssertEqual(panel(rig).count, 1, "the last line, being read")
+        rig.client.countClicked()
+        XCTAssertEqual(rig.voice.spoken, ["First line.", "Second line."], "nothing more to read")
+        XCTAssertEqual(rig.voice.stops, 2)
+        XCTAssertNil(panel(rig).count, "no line left: no button")
+        XCTAssertEqual(rig.client.unheardCount(t7), 0, "the skipped lines stay heard")
+        XCTAssertEqual(rig.client.unheardCount(t9), 2, "the other thread is untouched")
     }
 
     func testAClickOnTheCountWithNoAgentInFocusDoesNothing() async throws {
