@@ -118,14 +118,15 @@ struct ThreadListView: View {
     private func rowLink(_ row: ThreadRow, depth: Int = 0) -> some View {
         NavigationLink(value: row.id) { ThreadRowView(row: row) }
             .listRowInsets(depth == 0 ? nil : EdgeInsets(top: 6, leading: 12 + CGFloat(depth) * 20, bottom: 6, trailing: 16))
+            // a swipe to the left: Heard first, so a full swipe marks every line heard; Delete behind it asks first
             .swipeActions(edge: .trailing) {
+                if row.unheard > 0 { Button { model.markAllHeard(row.id) } label: { Label("Heard", systemImage: "checkmark") }.tint(.accentColor) }
                 Button(role: .destructive) { deleting = row } label: { Label("Delete", systemImage: "trash") }
             }
             .swipeActions(edge: .leading) {
                 Button { model.toggleFavourite(row.id) } label: {
                     Label(model.isFavourite(row.id) ? "Unstar" : "Star", systemImage: model.isFavourite(row.id) ? "star.slash" : "star")
                 }.tint(.yellow)
-                if row.unheard > 0 { Button { model.markAllHeard(row.id) } label: { Label("Heard", systemImage: "checkmark") }.tint(.accentColor) }
             }
     }
 }

@@ -656,11 +656,13 @@ final class AppModel: ObservableObject {
                 let unheard = unheardCount(t.id)
                 let place = layout?.places[t.terminal]
                 let section: ThreadSection
+                // the section is herdr-core's state as reported, never the unheard count (that is the row's badge)
                 switch t.state {
                 case "starting": section = .starting
                 case "blocked", "error": section = .needsYou
                 case "working": section = .working
-                default: section = unheard > 0 ? .done : .idle
+                case "done": section = .done
+                default: section = .idle
                 }
                 out.append(ThreadRow(
                     id: t.id, machineId: mid, machineName: machineName(mid), terminal: t.terminal, name: t.name,
