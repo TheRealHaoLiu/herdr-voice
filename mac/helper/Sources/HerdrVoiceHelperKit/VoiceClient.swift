@@ -129,6 +129,9 @@ public final class VoiceClient {
     /// Lines read (started) here but not marked heard (an announcement while earlier lines of its thread were unheard): they
     /// were read, so a message does not count them as never read.
     private var readUnmarked: Set<String> = []
+    /// Lines skipped here (`skip`): never queued again, even when not marked heard (an announcement read while earlier lines
+    /// of its thread were unheard), and the heard mark steps over them once the lines before them are heard.
+    private var skipped: Set<String> = []
     /// Threads with a message being delivered: from the moment `deliver` takes the words until the outcome is known, no line
     /// of such a thread is queued or started (the message may mark them all heard). Released in every outcome.
     private var sendHold: Set<String> = []
@@ -492,7 +495,7 @@ public final class VoiceClient {
             let speaksHere = SpeakerRule.shouldSpeak(me: deviceId, pin: note.pin, marks: note.marks(info.address.terminal),
                                                      devices: note.devices, now: nowMs())
             if speaksHere { quietLogged[key] = nil }
-            for l in UnheardCount.unheard(lines: lines, heard: floor) {
+            for l in UnheardCount.unheard(lines: lines, heard: floor) where !skipped.contains(metaKey(key, l.seq)) {
                 let announce = l.who == .announce
                 guard isSpeaking || announce else { continue }
                 // an old announcement (the helper was away) is not news
@@ -561,12 +564,24 @@ public final class VoiceClient {
             + "\(EventLog.size(item.text)) (\(why))")
         // A line counts as heard when it starts playing. A line of another thread is marked only when no earlier line of
         // that thread is still unheard: the mark is one number and would hide those lines (glue: AppModel.pump).
-        if !hasEarlierUnheard(item.thread, m) { markHeard(m.address, seq: item.seq) }
+        if !hasEarlierUnheard(item.thread, m) { markHeard(m.address, seq: pastSkipped(item.thread, m, item.seq)) }
         else {
             readUnmarked.insert(metaKey(item.thread, item.seq))
             log("read: not marked heard \(item.thread) seq \(item.seq) (earlier lines still unheard)")
         }
         voice.speak(item.text)
+    }
+
+    /// The heard mark for a line that starts: its seq, or the seq of the skipped lines right after it (a skipped line that
+    /// could not be marked when it was read is heard once the lines before it are).
+    private func pastSkipped(_ thread: String, _ m: LineMeta, _ seq: Int) -> Int {
+        let heard = notes[m.address.machine ?? ""]?.marks(m.address.terminal)?.heard
+        var upTo = seq
+        for l in UnheardCount.unheard(lines: records[thread] ?? [], heard: heard) where l.seq > seq {
+            guard skipped.contains(metaKey(thread, l.seq)) else { break }
+            upTo = l.seq
+        }
+        return upTo
     }
 
     private func hasEarlierUnheard(_ thread: String, _ m: LineMeta) -> Bool {
@@ -897,6 +912,16 @@ public final class VoiceClient {
         if let item = playing, item.thread == a.address.description {
             stopVoice("skipped")
             skip(item)
+            // An announcement of the focused agent, read while another thread is the speaking thread: the click is a signal
+            // too, so the agent's own lines come next, not the other thread's.
+            if item.thread != rules.speakingThread {
+                if let other = pinnedElsewhere(a.address) { showPinned(other, "the count of \(a.address) was clicked") }
+                else {
+                    speakFromHere(a.address)
+                    moveReading(to: a.address, "the count was clicked over its line")
+                    return
+                }
+            }
             pump("count clicked")
             return
         }
@@ -1091,6 +1116,7 @@ public final class VoiceClient {
     /// A quick press over a line: the line stays heard and is not read again; reading goes on with the next one.
     private func skip(_ item: SpeechQueue.Item) {
         log("talk: skipped a line \(item.thread) seq \(item.seq)")
+        skipped.insert(metaKey(item.thread, item.seq))
         lastNotice = "Skipped"
         lastNoticeAt = Date()
         lastNoticeLasts = 2

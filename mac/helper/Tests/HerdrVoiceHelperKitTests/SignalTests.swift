@@ -171,6 +171,26 @@ final class SignalTests: XCTestCase {
         XCTAssertEqual(rig.client.unheardCount(t9), 2, "the other thread is untouched")
     }
 
+    func testAClickOnTheCountOverAnAnnouncementOfAnotherThreadReadsThatThreadNext() async throws {
+        let rig = try await twoThreads()
+        try await rig.bed.say("t9", "--announce", "Build done.")
+        await rig.client.poll()
+        rig.voice.finish()
+        XCTAssertEqual(rig.voice.spoken.last, "other. Build done.", "the announcement is read next")
+        rig.focus.result = agent(t9, "other")
+        await rig.client.followFocus()
+        rig.client.countClicked()
+        XCTAssertEqual(rig.client.lastNotice, "Skipped")
+        XCTAssertEqual(rig.client.speakingThread, "t9", "the click moved the reading to the agent it skipped")
+        XCTAssertEqual(rig.voice.spoken.last, "Other one.", "its own lines come next, not t7's")
+        rig.voice.finishAll()
+        XCTAssertEqual(rig.voice.spoken.suffix(2), ["Other one.", "Other two."], "the skipped announcement is not read again")
+        await rig.client.settle()
+        XCTAssertEqual(rig.client.unheardCount(t9), 0, "the heard mark steps over the skipped announcement")
+        XCTAssertNil(panel(rig).count)
+        XCTAssertEqual(rig.client.unheardCount(t7), 1, "t7's second line waits")
+    }
+
     func testAClickOnTheCountWithNoAgentInFocusDoesNothing() async throws {
         let rig = try await twoThreads()
         rig.focus.result = .noFocus

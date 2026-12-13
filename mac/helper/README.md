@@ -205,7 +205,11 @@ session name alone, without the named tab (`hc get`'s name, title, folder).
 ("99+" above 99). The line of it being read here counts too (`VoiceClient.linesLeft`), though it was marked heard when
 it started: "3" is the line being read and two waiting. While that line is read, one click skips it, as a quick press
 in its pane does (rule 2): it is not read again, the next waiting line is read, the panel shows "Skipped" for two
-seconds and the count drops by one; on the last line the count is 1 and a click leaves nothing to read. Otherwise one
+seconds and the count drops by one; on the last line the count is 1 and a click leaves nothing to read. When the line
+skipped is an announcement of an agent that is not the speaking thread, the click is a signal as well (rule 4): that agent
+becomes the speaking thread and its own unheard lines are read next, not the old thread's. A skipped line is never read
+again, even when it could not be marked heard (earlier lines of its thread were unheard); the heard mark steps over it once
+those lines are heard. Otherwise one
 click on it is a signal (see rule 4 above): this Mac becomes the device that speaks for the focused agent, which becomes the speaking
 thread, and its unheard lines are read. When it is the speaking thread already, its lines are read
 here from now on (they waited when another device spoke for it). With another device pinned, nothing

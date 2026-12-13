@@ -140,7 +140,9 @@ On any one device:
     with the next waiting line. On the Mac helper this holds in the pane of the thread being
     read; in another pane the same press moves the reading there (above). A click on the count
     of the pane whose line is being read skips that line too; that count includes the line
-    being read. (The handheld client has not been checked against this rule.)
+    being read. When that line is an announcement of a thread that is not being read, the
+    click is also a signal: the reading moves to that thread. (The handheld client has not
+    been checked against this rule.)
 - A mute silences the whole client. Lines that arrive meanwhile stay unheard.
 
 ## Saying yes, and stopping
