@@ -191,6 +191,37 @@ final class SignalTests: XCTestCase {
         XCTAssertEqual(rig.client.unheardCount(t7), 1, "t7's second line waits")
     }
 
+    /// Seen in use: a thread with unheard lines and announcements among them was opened with a click on its count. The
+    /// newest announcement was read first and marked heard, so the count fell to 1 while the older lines still waited,
+    /// and the announcements already read to their end were read again.
+    func testAThreadOpenedWithAnnouncementsAmongItsUnheardLinesIsReadInOrderAndCounted() async throws {
+        let rig = try await twoThreads()
+        try await rig.bed.say("t9", "--announce", "Build done.")
+        await rig.client.poll()
+        rig.voice.finish()
+        XCTAssertEqual(rig.voice.spoken.last, "other. Build done.", "read next, not marked heard: t9's lines wait before it")
+        rig.voice.finish()   // read to its end
+        XCTAssertEqual(rig.voice.spoken.last, "Second line.")
+        try await rig.bed.say("t9", "Other three.")
+        try await rig.bed.say("t9", "--announce", "Blocked now.")
+        await rig.client.poll()   // this announcement waits behind Second line.
+        rig.focus.result = agent(t9, "other")
+        await rig.client.followFocus()
+        XCTAssertEqual(rig.client.unheardCount(t9), 5, "by the heard mark alone")
+        XCTAssertEqual(panel(rig).count, 4, "what a click would read: not the announcement already read to its end")
+        rig.client.countClicked()
+        XCTAssertEqual(rig.client.speakingThread, "t9")
+        var counts: [Int?] = [panel(rig).count]
+        for _ in 0..<4 { rig.voice.finish(); counts.append(panel(rig).count) }
+        XCTAssertEqual(rig.voice.spoken.suffix(4), ["Other one.", "Other two.", "Other three.", "other. Blocked now."],
+                       "oldest first: the announcement that waited does not pass the lines before it")
+        XCTAssertEqual(counts, [4, 3, 2, 1, nil], "the count is the line being read and the lines that wait")
+        XCTAssertEqual(rig.voice.spoken.filter { $0.contains("Build done.") }.count, 1, "read once")
+        await rig.client.settle()
+        XCTAssertEqual(rig.note.marks("t9")?.heard, try seq(rig, "t9", "Blocked now."))
+        XCTAssertEqual(rig.client.unheardCount(t9), 0)
+    }
+
     func testAClickOnTheCountWithNoAgentInFocusDoesNothing() async throws {
         let rig = try await twoThreads()
         rig.focus.result = .noFocus

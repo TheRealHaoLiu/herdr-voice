@@ -101,12 +101,20 @@ public struct SpeechQueue: Sendable, Equatable {
     public private(set) var pending: [Item] = []
     public init() {}
 
-    /// Adds an item. `.speakNext` goes in front of the waiting ones, behind the one being read.
+    /// Adds an item. `.speak` goes behind the waiting ones; `.speakNext` in front of them, behind the one being read.
+    /// The waiting lines of one thread always stay in the record's order: an announcement does not pass an earlier line
+    /// of its own thread, and a line goes in front of a later line of its thread that already waits (an announcement
+    /// queued before its thread was opened). The heard mark is one number, and a later line read first would hide the
+    /// earlier ones.
     public mutating func add(_ item: Item, _ decision: SpeakingDecision) {
         guard !(pending + (current.map { [$0] } ?? [])).contains(where: { $0.thread == item.thread && $0.seq == item.seq }) else { return }
         switch decision {
-        case .speak: pending.append(item)
-        case .speakNext: pending.insert(item, at: 0)
+        case .speak:
+            let later = pending.firstIndex { $0.thread == item.thread && $0.seq > item.seq }
+            pending.insert(item, at: later ?? pending.count)
+        case .speakNext:
+            let earlier = pending.lastIndex { $0.thread == item.thread && $0.seq < item.seq }
+            pending.insert(item, at: earlier.map { $0 + 1 } ?? 0)
         case .leaveUnheard: break
         }
     }

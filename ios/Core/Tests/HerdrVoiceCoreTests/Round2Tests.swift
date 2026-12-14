@@ -136,6 +136,25 @@ final class SpeakingRuleTests: XCTestCase {
         XCTAssertNil(s.setMuted(false), "already off")
         XCTAssertEqual(SpeakingRules.decide(ArrivingLine(thread: "A"), state: s), .speak)
     }
+    func testAnAnnouncementDoesNotPassEarlierLinesOfItsOwnThread() {
+        // a thread opened with unheard lines, some of them announcements: they are read in the record's order
+        var q = SpeechQueue()
+        q.add(.init(thread: "A", seq: 1, text: "one"), .speak)
+        q.add(.init(thread: "A", seq: 2, text: "A. two"), .speakNext)
+        q.add(.init(thread: "A", seq: 3, text: "three"), .speak)
+        q.add(.init(thread: "A", seq: 4, text: "A. four"), .speakNext)
+        XCTAssertEqual(q.pending.map(\.seq), [1, 2, 3, 4])
+        // another thread's announcements still go in front, in their own order
+        q.add(.init(thread: "C", seq: 7, text: "C. done"), .speakNext)
+        q.add(.init(thread: "C", seq: 9, text: "C. blocked"), .speakNext)
+        XCTAssertEqual(q.pending.map(\.seq), [7, 9, 1, 2, 3, 4])
+        // C is opened while its announcements wait: its earlier lines go in front of them
+        q.add(.init(thread: "C", seq: 5, text: "five"), .speak)
+        q.add(.init(thread: "C", seq: 8, text: "eight"), .speak)
+        q.add(.init(thread: "C", seq: 10, text: "ten"), .speak)
+        XCTAssertEqual(q.pending.map(\.seq), [5, 7, 8, 9, 1, 2, 3, 4, 10])
+    }
+
     func testAnAnnouncementIsSpokenInAnyThreadAfterTheCurrentLineWithTheNameFirst() {
         var s = SpeakingState(speakingThread: "B")
         let line = ArrivingLine(thread: "C", isAnnouncement: true)

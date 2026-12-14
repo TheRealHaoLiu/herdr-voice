@@ -30,6 +30,22 @@ class SpeechQueueTests {
         assertNull(q.current)
     }
 
+    @Test fun anAnnouncementDoesNotPassEarlierLinesOfItsOwnThread() {
+        val q = SpeechQueue()
+        q.add(item("a", 1), Decision.Speak)
+        q.add(item("a", 2), Decision.SpeakNext)
+        q.add(item("a", 3), Decision.Speak)
+        q.add(item("a", 4), Decision.SpeakNext)
+        q.add(item("b", 7), Decision.SpeakNext)
+        q.add(item("b", 9), Decision.SpeakNext)
+        assertEquals(listOf(item("b", 7), item("b", 9), item("a", 1), item("a", 2), item("a", 3), item("a", 4)), q.pending)
+        // b is opened while its announcements wait: its earlier lines go in front of them
+        q.add(item("b", 5), Decision.Speak)
+        q.add(item("b", 8), Decision.Speak)
+        q.add(item("b", 10), Decision.Speak)
+        assertEquals(listOf(5L, 7L, 8L, 9L, 1L, 2L, 3L, 4L, 10L), q.pending.map { it.seq })
+    }
+
     @Test fun stoppingAThreadDropsItsLinesOnly() {
         val q = SpeechQueue()
         for (n in 1L..3L) q.add(item("a", n), Decision.Speak)

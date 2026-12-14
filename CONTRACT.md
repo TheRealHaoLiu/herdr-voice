@@ -127,6 +127,11 @@ On any one device:
   press of the talk key in a pane that is not being read, and a click on that pane's count of
   waiting lines. The reading then moves to that pane's thread and its waiting lines are read,
   oldest first. An announcement is read whatever thread is open, as before.
+- **A thread's lines are read in the record's order.** An announcement goes in front of other
+  threads' waiting lines, never in front of an earlier waiting line of its own thread. On the
+  Mac helper, an announcement that was read to its end while earlier lines of its thread were
+  unheard is not read again when that thread's lines are read, and the pane's count of waiting
+  lines leaves it out.
 - A line counts as heard when it starts playing. When the person sends a message in a thread,
   every earlier line in it counts as heard, on every device. The message says what was not
   heard: where a line stopped when the person talked over it or the reading moved away from

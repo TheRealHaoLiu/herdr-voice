@@ -5,7 +5,7 @@ package herdrvoice.core
 
 import kotlinx.serialization.json.JsonObject
 
-/** Lines waiting to be read, in order. A line is never in it twice. */
+/** Lines waiting to be read, in order. A line is never in it twice, and a thread's lines never change places. */
 class SpeechQueue {
     data class Item(val thread: String, val seq: Long, val text: String)
 
@@ -17,8 +17,14 @@ class SpeechQueue {
     fun add(item: Item, decision: SpeakingRules.Decision) {
         if ((waiting + listOfNotNull(current)).any { it.thread == item.thread && it.seq == item.seq }) return
         when (decision) {
-            SpeakingRules.Decision.Speak -> waiting.add(item)
-            SpeakingRules.Decision.SpeakNext -> waiting.add(0, item)
+            // behind the waiting ones, but in front of a later line of its own thread that already waits
+            SpeakingRules.Decision.Speak -> {
+                val later = waiting.indexOfFirst { it.thread == item.thread && it.seq > item.seq }
+                waiting.add(if (later < 0) waiting.size else later, item)
+            }
+            // in front of the waiting ones, but never in front of an earlier line of its own thread
+            SpeakingRules.Decision.SpeakNext ->
+                waiting.add(waiting.indexOfLast { it.thread == item.thread && it.seq < item.seq } + 1, item)
             SpeakingRules.Decision.LeaveUnheard -> {}
         }
     }

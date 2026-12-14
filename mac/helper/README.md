@@ -203,7 +203,11 @@ session name alone, without the named tab (`hc get`'s name, title, folder).
 
 **The count.** When the focused agent has unheard lines, their number stands beside the title in a small blue button
 ("99+" above 99). The line of it being read here counts too (`VoiceClient.linesLeft`), though it was marked heard when
-it started: "3" is the line being read and two waiting. While that line is read, one click skips it, as a quick press
+it started: "3" is the line being read and two waiting. The count is what a click would still read here: a thread's
+waiting lines are read in the record's order (an announcement never passes an earlier line of its own thread, so the heard
+mark never hides lines that still wait), and an announcement already read to its end here while earlier lines of its
+thread were unheard is not counted and not read again (the heard mark steps over it once those lines are heard, as over a
+skipped line; in memory only, so after a restart of the helper such a line is read once more). While that line is read, one click skips it, as a quick press
 in its pane does (rule 2): it is not read again, the next waiting line is read, the panel shows "Skipped" for two
 seconds and the count drops by one; on the last line the count is 1 and a click leaves nothing to read. When the line
 skipped is an announcement of an agent that is not the speaking thread, the click is a signal as well (rule 4): that agent
